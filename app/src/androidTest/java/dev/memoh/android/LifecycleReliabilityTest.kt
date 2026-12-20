@@ -44,6 +44,27 @@ class LifecycleReliabilityTest {
         }
     }
 
+    private fun submitLogin(server: ContinuityFixture, context: Context): Triple<LoginViewModel, CredentialStore, SessionRepository> {
+        val credentials = CredentialStore(context, json)
+        val cloud = CloudAuth(OkHttpClient(), json)
+        val repository = SessionRepository(credentials, json, cloud)
+        // Keep the production HTTPS-only URL validation; only this injected fixture transport uses HTTP.
+        val fixtureClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertTrue(request.url.isHttps)
+            chain.proceed(request.newBuilder().url(request.url.newBuilder().scheme("http").host("localhost").build()).build())
+        }.build()
+        lateinit var vm: LoginViewModel
+        instrumentation.runOnMainSync {
+            vm = LoginViewModel(credentials, repository, json, fixtureClient, cloud)
+            vm.onUrlChange(server.origin.replace("http://localhost", "https://127.0.0.1"))
+            vm.onUsernameChange("fixture-user")
+            vm.onPasswordChange("fixture-password")
+            vm.submitSelfHosted()
+        }
+        return Triple(vm, credentials, repository)
+    }
+
     @Test fun loginPersistsTheServerExpiry() = runBlocking {
         ContinuityFixture(json).use { server ->
             val expiry = Instant.ofEpochMilli(System.currentTimeMillis() + 30_000)
@@ -53,23 +74,7 @@ class LifecycleReliabilityTest {
                 else -> null
             } }
             val context = context()
-            val credentials = CredentialStore(context, json)
-            val cloud = CloudAuth(OkHttpClient(), json)
-            val repository = SessionRepository(credentials, json, cloud)
-            // Keep the production HTTPS-only URL validation; only this injected fixture transport uses HTTP.
-            val fixtureClient = OkHttpClient.Builder().addInterceptor { chain ->
-                val request = chain.request()
-                assertTrue(request.url.isHttps)
-                chain.proceed(request.newBuilder().url(request.url.newBuilder().scheme("http").host("localhost").build()).build())
-            }.build()
-            lateinit var vm: LoginViewModel
-            instrumentation.runOnMainSync {
-                vm = LoginViewModel(credentials, repository, json, fixtureClient, cloud)
-                vm.onUrlChange(server.origin.replace("http://localhost", "https://127.0.0.1"))
-                vm.onUsernameChange("fixture-user")
-                vm.onPasswordChange("fixture-password")
-                vm.submitSelfHosted()
-            }
+            val (vm, credentials, repository) = submitLogin(server, context)
             try {
                 withTimeout(10_000) { vm.state.first { !it.form.busy } }
                 assertTrue(vm.state.value.form.error, repository.state.value.loggedIn)
@@ -77,6 +82,30 @@ class LifecycleReliabilityTest {
                 assertEquals(expiry.toEpochMilli(), credentials.expiresAt(account))
                 assertEquals(expiry.toEpochMilli(), CredentialStore(context, json).expiresAt(account))
             } finally { instrumentation.runOnMainSync { vm.viewModelScope.cancel() } }
+        }
+    }
+
+    @Test fun rejectedLoginAndBlankTokenNeverActivateAnAccount() = runBlocking {
+        for ((response, expected) in listOf(
+            (401 to """{"code":"auth.account_inactive"}""") to "账号已停用",
+            (401 to """{}""") to "用户名或密码不正确",
+            (200 to """{"access_token":" ","user_id":"fixture-user"}""") to "未返回有效的登录会话",
+        )) {
+            ContinuityFixture(json).use { server ->
+                server.httpOverride = { _, target, _ -> when (target.substringBefore('?').removePrefix("/api")) {
+                    "/ping" -> 200 to """{"status":"ok"}"""
+                    "/auth/login" -> response
+                    else -> null
+                } }
+                val (vm, _, repository) = submitLogin(server, context())
+                try {
+                    withTimeout(10_000) { vm.state.first { !it.form.busy } }
+                    val error = vm.state.value.form.error.orEmpty()
+                    assertTrue(error, expected in error)
+                    assertFalse(repository.state.value.loggedIn)
+                    assertNull(repository.state.value.account)
+                } finally { instrumentation.runOnMainSync { vm.viewModelScope.cancel() } }
+            }
         }
     }
 

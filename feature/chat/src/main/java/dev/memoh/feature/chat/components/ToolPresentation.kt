@@ -75,6 +75,8 @@ internal fun toolDisplay(message: UIMessage): ToolDisplay {
         "spawn_agent", "list_agents" -> Triple(if (name == "spawn_agent") "派遣智能体" else "列出智能体", input.string("name", "task_name"), ToolKind.Agent)
         "browser_action", "browser_observe", "computer_action", "computer_observe" -> Triple(
             if (name.startsWith("browser")) "浏览器" else "桌面", listOf(input.string("action"), url).filter(String::isNotBlank).joinToString(" "), ToolKind.Other)
+        "get_generative_ui_guide" -> Triple("加载界面组件说明", "", ToolKind.Other)
+        "tool_describe" -> Triple("加载工具说明", "", ToolKind.Other)
         "ask_user" -> Triple("询问用户", message.userInput?.questions?.firstOrNull()?.text ?: input.string("question"), ToolKind.Other)
         "wait", "wait_until" -> Triple("等待", input.string("task_id", "duration"), ToolKind.Other)
         else -> Triple(message.name?.takeIf(String::isNotBlank) ?: "工具调用", input.string("description", "path", "query", "url"), ToolKind.Other)
@@ -84,7 +86,11 @@ internal fun toolDisplay(message: UIMessage): ToolDisplay {
 }
 
 internal fun processSummary(messages: List<UIMessage>, active: Boolean): Pair<String, String> {
-    val tools = messages.filter { it.type == UIMessage.TYPE_TOOL }
+    val calls = messages.filter { it.type == UIMessage.TYPE_TOOL }
+    val tools = calls.filterNot {
+        val name = toolName(it)
+        name == "get_generative_ui_guide" || name == "tool_describe"
+    }.ifEmpty { calls }
     if (tools.isEmpty()) return (if (active) "正在思考如何处理" else "已思考") to ""
     if (tools.size == 1) return toolDisplay(tools.single()).label to ""
     val displays = tools.map(::toolDisplay)

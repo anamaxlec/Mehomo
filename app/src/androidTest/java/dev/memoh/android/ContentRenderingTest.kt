@@ -98,6 +98,18 @@ class ContentRenderingTest {
         assertEquals("0", evaluate(web, "document.querySelectorAll('foreignObject').length"))
         screenshot("render-mermaid")
     }
+    @Test fun inlineSpecDiagramWithoutNamespaceHasRealSvgGeometryAndLocalArrows() {
+        val diagram = """{"op":"add","path":"/elements/diagram","value":{"type":"Svg","props":{"code":"<svg viewBox='0 0 120 60'><rect width='50' height='30' fill='var(--foreground)'/><path d='M10 45H100' marker-end='url(#arrow)'/></svg>"}}}"""
+        compose.setContent { MemohTheme { Surface { Column(Modifier.fillMaxSize().padding(20.dp)) {
+            dev.memoh.feature.chat.components.TextBlock("```spec\n$diagram\n```")
+        } } } }
+        val web = rendered { evaluate(it, "document.querySelector('#content svg rect')?.getBoundingClientRect().width > 0") == "true" }
+        assertEquals("true", evaluate(web, "document.querySelector('svg') instanceof SVGSVGElement && !!document.querySelector('marker#arrow')"))
+        compose.waitUntil(5_000) {
+            evaluate(web, "document.querySelector('svg').getBoundingClientRect().bottom <= window.innerHeight + 1") == "true"
+        }
+    }
+
     @Test fun svgRetainsLocalGradientAndRemovesScriptsExternalReferencesAndEvents() {
         compose.setContent { MemohTheme { Surface { Column(Modifier.fillMaxSize().padding(20.dp)) {
             RichContent(RichFormat.Svg, """<svg xmlns="http://www.w3.org/2000/svg" width="320" height="150" viewBox="0 0 320 150"><defs><linearGradient id="g"><stop stop-color="#8248ed"/><stop offset="1" stop-color="#ffc96b"/></linearGradient></defs><rect width="320" height="150" rx="30" fill="url(#g)" onclick="alert(1)"/><text x="45" y="85" fill="white" font-size="24">Memoh SVG</text><script>document.body.remove()</script><foreignObject><div>bad</div></foreignObject><use href="https://invalid.test/external.svg#x"/></svg>""")

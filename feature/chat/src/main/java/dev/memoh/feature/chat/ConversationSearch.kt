@@ -29,6 +29,7 @@ import dev.memoh.core.model.searchTurns
 import dev.memoh.feature.chat.components.MessageAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
 internal typealias ConversationHit = ConversationMatch
@@ -46,49 +47,31 @@ internal fun sameCachedSearchTarget(hit: ConversationHit, cached: UITurn, loaded
     } ?: (cached.text == loaded.text && cached.attachments == loaded.attachments)
 }
 
-/** Mirrors the transcript's lazy rows, including separate assistant blocks and action rows. */
-internal fun conversationHitIndex(history: List<UITurn>, hit: ConversationHit): Int? {
-    val assistantKeys = assistantHistoryKeys(history)
-    var index = 0
-    for (turn in history) {
-        if (turn.isAssistant && turn.safeMessages.isNotEmpty()) {
-            val items = assistantRenderItems(assistantKeys[turn.listKey] ?: turn.turnId, turn.safeMessages)
-            if (turn.listKey == hit.turnKey) {
-                val block = hit.messageIndex?.let { target -> items.indexOfFirst { it.lastIndex >= target } } ?: 0
-                return index + block.coerceAtLeast(0)
-            }
-            index += items.size
-        } else {
-            if (turn.listKey == hit.turnKey) return index
-            index++
-        }
-        if (turn.isAssistant) index++
-    }
-    return null
-}
-
-internal fun conversationHistoryRowCount(history: List<UITurn>): Int {
-    val assistantKeys = assistantHistoryKeys(history)
-    return history.sumOf { turn ->
-        val rows = if (turn.isAssistant && turn.safeMessages.isNotEmpty())
-            assistantRenderItems(assistantKeys[turn.listKey] ?: turn.turnId, turn.safeMessages).size else 1
-        rows + if (turn.isAssistant) 1 else 0
-    }
-}
+internal fun List<TranscriptRow>.hitIndex(hit: ConversationHit): Int? =
+    indexOfFirst { row ->
+        row.turnKey == hit.turnKey && (row !is TranscriptRow.Block || (hit.messageIndex ?: 0) <= row.item.lastIndex)
+    }.takeIf { it >= 0 }
 
 @Composable
 internal fun ConversationSearchDialog(turns: List<UITurn>, onDismiss: () -> Unit, onSelect: (ConversationHit) -> Unit) {
     var query by remember { mutableStateOf("") }
     var matches by remember { mutableStateOf<List<ConversationHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    LaunchedEffect(turns, query) {
+    // A stream can deliver tokens faster than the input debounce interval.
+    // Only typing restarts that interval. Keep showing results between updates.
+    val latestTurns by rememberUpdatedState(turns)
+    LaunchedEffect(query) {
         if (query.isBlank()) { matches = emptyList(); searching = false }
         else {
             searching = true
             matches = emptyList()
             delay(120)
-            matches = withContext(Dispatchers.Default) { searchConversation(turns, query) }
-            searching = false
+            val term = query
+            snapshotFlow { latestTurns }.conflate().collect { snapshot ->
+                matches = withContext(Dispatchers.Default) { searchConversation(snapshot, term) }
+                searching = false
+                delay(120)
+            }
         }
     }
     MemohBottomSheet(onDismissRequest = onDismiss) {

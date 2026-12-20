@@ -86,7 +86,7 @@ fun StatusLine(message: UIMessage, modifier: Modifier = Modifier) {
 @Composable
 fun TextBlock(content: String, modifier: Modifier = Modifier, streaming: Boolean = false) {
     MemohMarkdown.Markdown(markdown = content, modifier = modifier, singleDollarMath = false, streaming = streaming,
-        workspaceImagesAsLinks = true)
+        workspaceImagesAsLinks = true, renderSpec = { InlineSpec(it, streaming) })
 }
 
 /** A pulsing caret marking the live end of a streaming answer. */

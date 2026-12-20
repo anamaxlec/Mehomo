@@ -58,5 +58,19 @@ class OfflineHistorySearchTest {
         assertEquals(turn.listKey, selected?.turnKey)
         assertEquals(0, selected?.messageIndex)
         assertEquals(turn, selectedTurn)
+
+        // Typing again searches the open snapshot. Reopening the screen reads disk again.
+        runBlocking { store.clear(account, "") }
+        compose.runOnIdle { vm.search("meeting") }
+        compose.waitUntil(5_000) { !vm.state.value.searching }
+        assertEquals(1, vm.state.value.matches["b" to "s"]?.count)
+        compose.runOnIdle {
+            vm.release()
+            assertEquals(emptyList<CachedChat>(), vm.state.value.chats)
+            vm.refresh()
+        }
+        compose.waitUntil(5_000) { !vm.state.value.searching }
+        assertEquals(emptyList<CachedChat>(), vm.state.value.chats)
+        assertEquals("meeting", vm.state.value.query)
     }
 }

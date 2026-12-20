@@ -21,7 +21,8 @@ data class MemohError(
     fun text(): String {
         if (isCanceled) return ""
         val template = errorMessages[code] ?: errorMessages[legacyCodes[code]] ?: errorMessages[statusCode(status)]!!
-        return Regex("\\{([^}]+)\\}").replace(template) { match ->
+        if ('{' !in template) return template
+        return placeholder.replace(template) { match ->
             (args?.get(match.groupValues[1]) as? JsonPrimitive)?.contentOrNull?.take(512) ?: match.value
         }
     }
@@ -37,6 +38,8 @@ data class MemohError(
         else -> null
     }
     companion object {
+        private val placeholder = Regex("\\{([^}]+)\\}")
+
         fun parse(value: JsonElement?, status: Int? = null): MemohError {
             val records = mutableListOf<JsonObject>()
             fun collect(element: JsonElement?, depth: Int) {
@@ -89,6 +92,9 @@ private fun statusCode(status: Int?): String = when (status) {
     415 -> "http.unsupported_media_type"
     426 -> "http.upgrade_required"
     429 -> "http.too_many_requests"
+    501 -> "http.not_implemented"
+    502 -> "http.bad_gateway"
+    503 -> "http.service_unavailable"
     504, 524 -> "http.gateway_timeout"
     else -> if (status != null && status in 400..499) "http.bad_request" else "internal"
 }

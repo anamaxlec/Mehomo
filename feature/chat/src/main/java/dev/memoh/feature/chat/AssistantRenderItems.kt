@@ -1,6 +1,7 @@
 package dev.memoh.feature.chat
 
 import dev.memoh.core.model.UIMessage
+import dev.memoh.core.model.UITurn
 import dev.memoh.feature.chat.components.isCompletedQuestion
 import dev.memoh.feature.chat.components.toolResult
 import kotlinx.serialization.json.JsonPrimitive
@@ -48,4 +49,42 @@ internal fun assistantRenderItems(turnId: String, messages: List<UIMessage>): Li
     }
     finishProcess()
     return items
+}
+
+/** The list and search navigation share the exact same row boundaries and keys. */
+internal sealed interface TranscriptRow {
+    val key: String
+    val turnKey: String?
+    data class Message(val turn: UITurn) : TranscriptRow {
+        override val turnKey = turn.listKey
+        override val key = "turn-$turnKey"
+    }
+    data class Block(val turn: UITurn, override val turnKey: String, val item: AssistantRenderItem,
+        val firstIndex: Int, val last: Boolean) : TranscriptRow {
+        override val key get() = item.key
+    }
+    data class Actions(val turn: UITurn, override val turnKey: String, override val key: String) : TranscriptRow
+    data class Pending(val pending: PendingTurn) : TranscriptRow {
+        override val turnKey: String? = null
+        override val key = "pending-${pending.invocationId}"
+    }
+}
+
+internal fun MutableList<TranscriptRow>.addAssistantRows(turn: UITurn, key: String) {
+    val turnKey = turn.listKey
+    val blocks = assistantRenderItems(key, turn.safeMessages)
+    var first = 0
+    blocks.forEachIndexed { index, item ->
+        add(TranscriptRow.Block(turn, turnKey, item, first, index == blocks.lastIndex))
+        first = item.lastIndex + 1
+    }
+    add(TranscriptRow.Actions(turn, turnKey, "assistant-$key:actions"))
+}
+
+internal fun historyRows(history: List<UITurn>): List<TranscriptRow> = buildList {
+    val keys = assistantHistoryKeys(history)
+    for (turn in history) {
+        if (!turn.isAssistant || turn.safeMessages.isEmpty()) add(TranscriptRow.Message(turn))
+        if (turn.isAssistant) addAssistantRows(turn, keys.getValue(turn.listKey))
+    }
 }

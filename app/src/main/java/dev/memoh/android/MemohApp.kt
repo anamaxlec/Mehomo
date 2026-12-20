@@ -276,12 +276,15 @@ fun MemohApp(sharedContent: SharedContent? = null, onShareConsumed: () -> Unit =
                 onOpenFeature = { navController.navigate(Routes.feature(botId, it.name)) })
         }
 
-        memohComposable(Routes.HISTORY) {
+        memohComposable(Routes.HISTORY) { entry ->
             val vm: OfflineHistoryViewModel = hiltViewModel()
-            val owner = remember { navController.getBackStackEntry(Routes.MAIN) }
+            val owner = remember(entry) { navController.getBackStackEntry(Routes.MAIN) }
             val historyChat: ChatViewModel = hiltViewModel(owner)
             val state by vm.state.collectAsState()
-            LaunchedEffect(Unit) { vm.refresh() }
+            androidx.compose.runtime.DisposableEffect(vm) {
+                vm.refresh()
+                onDispose { vm.release() }
+            }
             OfflineHistoryScreen(state, vm, onBack = { navController.popBackStack() },
                 onOpen = { bot, id, match, turn ->
                     if (match != null && turn != null) historyChat.queueCachedSearchNavigation(bot, id, match, turn)
@@ -413,6 +416,9 @@ fun MemohApp(sharedContent: SharedContent? = null, onShareConsumed: () -> Unit =
             androidx.compose.runtime.CompositionLocalProvider(
                 dev.memoh.core.markdown.LocalMarkdownImageLoader provides remember(viewModel) { viewModel::loadMedia },
                 dev.memoh.feature.chat.components.LocalChatBotId provides botId,
+                dev.memoh.feature.chat.components.LocalSpecPrompt provides if (state.canEditDraft) { prompt ->
+                    viewModel.stagePrompt(botId, sessionId, prompt)
+                } else null,
             ) {
             androidx.compose.runtime.CompositionLocalProvider(
                 dev.memoh.core.designsystem.component.LocalErrorActionHandler provides (if (state.botPermissions?.contains("manage") == true) { action ->

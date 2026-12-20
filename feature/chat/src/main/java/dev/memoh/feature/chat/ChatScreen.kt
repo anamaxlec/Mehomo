@@ -29,9 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -128,26 +125,6 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 
-/** The same item content identity keeps disclosures open when a live turn becomes history. */
-private fun LazyListScope.assistantMessages(
-    messages: List<dev.memoh.core.model.UIMessage>,
-    renderItems: List<AssistantRenderItem>,
-    isRunning: Boolean,
-    onToggleDetails: () -> Unit,
-    focusMessageIndex: Int? = null,
-    focusRevision: Int = 0,
-    onFocusHandled: () -> Unit = {},
-) {
-    val focusItem = focusMessageIndex?.let { target -> renderItems.indexOfFirst { it.lastIndex >= target } }
-    itemsIndexed(renderItems, key = { _, item -> item.key }) { index, item ->
-        Box(Modifier.padding(top = if (index == 0) 10.dp else 0.dp)) {
-            AssistantMessageItem(item, isStreaming = isRunning && index == renderItems.lastIndex,
-                isRunActive = isRunning, onToggleDetails = onToggleDetails,
-                focusMessage = if (index == focusItem) focusMessageIndex?.let(messages::getOrNull) else null,
-                focusRevision = focusRevision, onFocusHandled = onFocusHandled)
-        }
-    }
-}
 /**
  * The conversation screen.
  *
@@ -211,6 +188,7 @@ fun ChatScreen(
     onRetryRuntime: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
+    val atFirstRow by remember(listState) { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     val chatContext = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -218,19 +196,27 @@ fun ChatScreen(
     val liveMessages = state.liveMessages
     val liveTurnId = run?.turnId?.takeIf { liveMessages.isNotEmpty() }
     val settled = remember(state.history, liveTurnId) { state.history.withoutLiveAssistant(liveTurnId) }
-    val assistantKeys = remember(settled) { assistantHistoryKeys(settled) }
-    val settledItems = remember(settled) {
-        settled.filter { it.isAssistant && it.safeMessages.isNotEmpty() }.associate { turn ->
-            turn.listKey to assistantRenderItems(assistantKeys.getValue(turn.listKey), turn.safeMessages)
-        }
-    }
-    val liveItems = remember(liveTurnId, liveMessages) {
-        liveTurnId?.let { assistantRenderItems(it, liveMessages) }.orEmpty()
-    }
+    // Rebuild history only when its rows change. A token update rebuilds just
+    // the live tail, without allocating an item interval per historical block.
+    val rows = remember(settled) { historyRows(settled) }
     val retryableTurnId = state.retryableTurnId
     val retryableRowKey = if (retryableTurnId != null) state.history.lastOrNull { it.isAssistant }?.listKey else null
     val editableRowKey = state.editableUserTurn?.listKey
-    val liveUsers = state.liveUserTurns
+    val liveUsers = remember(state.history, run?.userTurns, run?.requestUserTurn, run?.operation?.replacementUserTurn,
+        run?.configurationOnly, run?.runId, state.discardedRunId) { state.liveUserTurns }
+    val tail = remember(liveUsers, state.pending, liveTurnId, liveMessages, run?.updatedAt) {
+        buildList {
+            liveUsers.forEach { add(TranscriptRow.Message(it)) }
+            state.pending.forEach { add(TranscriptRow.Pending(it)) }
+            if (liveTurnId != null) {
+                val turn = dev.memoh.core.model.UITurn(turnId = liveTurnId, role = "assistant",
+                    timestamp = run.updatedAt.orEmpty(), messages = liveMessages)
+                addAssistantRows(turn, liveTurnId)
+            }
+        }
+    }
+    val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
+    val latestTail by androidx.compose.runtime.rememberUpdatedState(tail)
     val composerAction = state.composerAction()
     fun runShortcut(action: ComposerQuickAction, openModelMenu: () -> Unit) {
         if (!state.composerAction(action.command).enabled) return
@@ -267,13 +253,11 @@ fun ChatScreen(
     var searchFocusRevision by remember(state.session?.id) { mutableIntStateOf(0) }
     var searchCache by remember(state.session?.id) { mutableStateOf<List<dev.memoh.core.model.UITurn>>(emptyList()) }
     var cachedPreview by remember(state.session?.id) { mutableStateOf<Pair<dev.memoh.core.model.UITurn, ConversationHit>?>(null) }
-    val savedTurns = if (searchOpen || state.savedItems.isNotEmpty()) {
-        remember(settled, liveUsers, liveTurnId, liveMessages, run?.updatedAt) {
-            state.turnsForSavedItems(settled, liveUsers)
-        }
-    } else emptyList()
-    val savedTurnKeys = remember(state.savedItems, savedTurns) {
-        state.savedItems.mapNotNull { dev.memoh.core.data.resolveSavedChatTurn(it, savedTurns)?.listKey }.toSet()
+    // Message content and timestamps change on every token. Neither changes a bookmark's row.
+    val savedTurnKeys = remember(state.savedItems, settled, liveUsers, liveTurnId) {
+        val turns = if (state.savedItems.any { it.provisionalTurnId != null })
+            state.turnsForSavedItems(settled, liveUsers) else emptyList()
+        savedRowKeys(state.savedItems, turns)
     }
     LaunchedEffect(searchOpen, savedOpen, state.session?.id) {
         if (searchOpen || savedOpen) searchCache = onLoadSearchCache()
@@ -311,23 +295,8 @@ fun ChatScreen(
     fun jumpToHit(hit: ConversationHit) {
         searchOpen = false; savedOpen = false; followingLatest = false
         scope.launch {
-            if (latestState.settledHistory.none { it.listKey == hit.turnKey }) {
-                val current = latestState
-                val userIndex = current.liveUserTurns.indexOfFirst { it.listKey == hit.turnKey }
-                if (userIndex >= 0) {
-                    listState.scrollToItem(conversationHistoryRowCount(current.settledHistory) + userIndex)
-                    return@launch
-                }
-                val liveRun = current.runtime.run
-                if (liveRun != null && current.liveMessages.isNotEmpty() && hit.turnKey == "assistant:${liveRun.turnId}") {
-                    val block = hit.messageIndex?.let { target ->
-                        assistantRenderItems(liveRun.turnId, current.liveMessages).indexOfFirst { it.lastIndex >= target }
-                    } ?: 0
-                    searchFocus = hit; searchFocusRevision++
-                    listState.scrollToItem(conversationHistoryRowCount(current.settledHistory) +
-                        current.liveUserTurns.size + current.pending.size + block.coerceAtLeast(0))
-                    return@launch
-                }
+            fun index() = latestTail.hitIndex(hit)?.let { latestRows.size + it } ?: latestRows.hitIndex(hit)
+            if (index() == null) {
                 val cached = searchCache.firstOrNull { it.listKey == hit.turnKey }
                     ?: onLoadSearchCache().firstOrNull { it.listKey == hit.turnKey }
                 if (cached != null) cachedPreview = cached to hit
@@ -337,7 +306,7 @@ fun ChatScreen(
             searchFocus = hit
             searchFocusRevision++
             androidx.compose.runtime.withFrameNanos { }
-            conversationHitIndex(latestState.settledHistory, hit)?.let { listState.scrollToItem(it) }
+            index()?.let { listState.scrollToItem(it) }
         }
     }
     val loadOlder by androidx.compose.runtime.rememberUpdatedState(onLoadOlder)
@@ -419,7 +388,12 @@ fun ChatScreen(
             }
         }
     }
-    if (searchOpen) ConversationSearchDialog(mergeLatestHistory(searchCache, savedTurns), { searchOpen = false }, ::jumpToHit)
+    if (searchOpen) {
+        val searchTurns = remember(searchCache, settled, liveUsers, liveTurnId, liveMessages) {
+            mergeLatestHistory(searchCache, state.turnsForSavedItems(settled, liveUsers))
+        }
+        ConversationSearchDialog(searchTurns, { searchOpen = false }, ::jumpToHit)
+    }
     if (savedOpen) SavedItemsDialog(state.savedItems, { savedOpen = false }, { saved ->
         savedOpen = false
         scope.launch {
@@ -574,72 +548,55 @@ fun ChatScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            settled.forEach { turn ->
-                                val items = settledItems[turn.listKey]
-                                if (items != null) {
-                                    assistantMessages(turn.safeMessages, items, isRunning = false,
-                                        onToggleDetails = { followingLatest = false },
-                                        focusMessageIndex = searchFocus?.takeIf { it.turnKey == turn.listKey }?.messageIndex,
-                                        focusRevision = searchFocusRevision, onFocusHandled = { searchFocus = null })
-                                } else item(key = "turn-${turn.listKey}") {
-                                    val edit = onEditMessage?.takeIf { turn.listKey == editableRowKey }
-                                    TurnItem(turn, Modifier.padding(top = 10.dp),
-                                        isSaved = turn.listKey in savedTurnKeys,
-                                        onSave = if (turn.isUser) {{ onToggleSavedTurn(turn) }} else null,
-                                        onEdit = edit?.let {{
-                                            editedMessage = turn.text.orEmpty()
-                                            editingMessageKey = turn.listKey
-                                            followingLatest = false
-                                        }},
-                                        editor = if (turn.isUser && turn.listKey == editingMessageKey) ({
-                                            UserMessageEditor(editedMessage, { editedMessage = it },
-                                                saving = state.regeneration?.editFromMessageId == turn.id,
-                                                canSubmit = edit != null,
-                                                onCancel = { editingMessageKey = null; editedMessage = "" },
-                                                onSubmit = { edit?.invoke(turn.turnId, editedMessage) })
-                                            operationError()
-                                        }) else null)
-                                }
-                                if (turn.isAssistant) item(key = "assistant-${assistantKeys.getValue(turn.listKey)}:actions") {
-                                    MessageActions(replyCopyText(turn.safeMessages), turn.timestamp, assistant = true,
-                                        enabled = !state.busy && !state.isRunning,
-                                        retryEnabled = retryableRowKey == turn.listKey,
-                                        onRetry = { onRegenerate(turn.turnId) },
-                                        onFork = if (state.canFork(turn)) {{ onFork(turn.turnId) }} else null,
-                                        isSaved = turn.listKey in savedTurnKeys,
-                                        onSave = { onToggleSavedTurn(turn) })
-                                }
-                            }
-
-                            items(liveUsers, key = { "turn-${it.listKey}" }) { turn ->
-                                TurnItem(turn, Modifier.padding(top = 10.dp), isSaved = turn.listKey in savedTurnKeys,
-                                    onSave = { onToggleSavedTurn(turn) })
-                            }
-
-                            state.pending.forEach { pending ->
-                                item(key = "pending-${pending.invocationId}") {
-                                    PendingUserTurn(pending.text, Modifier.padding(top = 10.dp))
-                                }
-                            }
-
-                            // The live turn renders from the run view, which is
-                            // authoritative while it is in flight.
-                            if (liveMessages.isNotEmpty() && run != null) {
-                                assistantMessages(liveMessages, liveItems, isRunning = !run.isTerminal,
-                                    onToggleDetails = { followingLatest = false },
-                                    focusMessageIndex = searchFocus?.takeIf { it.turnKey == "assistant:${run.turnId}" }?.messageIndex,
-                                    focusRevision = searchFocusRevision, onFocusHandled = { searchFocus = null })
-                                item(key = "assistant-${run.turnId}:actions") {
-                                    if (!run.isTerminal) Spacer(Modifier.height(MessageActionsHeight)) else {
-                                    val turn = dev.memoh.core.model.UITurn(turnId = run.turnId, role = "assistant",
-                                        timestamp = run.updatedAt.orEmpty(), messages = liveMessages)
-                                    MessageActions(replyCopyText(liveMessages), turn.timestamp, assistant = true,
-                                        enabled = !state.busy && !state.isRunning,
-                                        retryEnabled = retryableTurnId == run.turnId,
-                                        onRetry = { onRegenerate(run.turnId) },
-                                        onFork = if (state.canFork(turn)) {{ onFork(run.turnId) }} else null,
-                                        isSaved = turn.listKey in savedTurnKeys,
-                                        onSave = { onToggleSavedTurn(turn) })
+                            fun rowAt(index: Int) = if (index < rows.size) rows[index] else tail[index - rows.size]
+                            items(count = rows.size + tail.size, key = { rowAt(it).key },
+                                contentType = { rowAt(it).javaClass }) { index ->
+                                val live = index >= rows.size
+                                when (val row = rowAt(index)) {
+                                    is TranscriptRow.Pending -> PendingUserTurn(row.pending.text, Modifier.padding(top = 10.dp))
+                                    is TranscriptRow.Block -> {
+                                        val active = live && run?.isTerminal == false
+                                        val focus = searchFocus?.takeIf { it.turnKey == row.turnKey }?.messageIndex
+                                            ?.takeIf { it in row.firstIndex..row.item.lastIndex }
+                                        Box(Modifier.padding(top = if (row.firstIndex == 0) 10.dp else 0.dp)) {
+                                            AssistantMessageItem(row.item, isStreaming = active && row.last,
+                                                isRunActive = active, onToggleDetails = { followingLatest = false },
+                                                focusMessage = focus?.let(row.turn.safeMessages::getOrNull),
+                                                focusRevision = searchFocusRevision, onFocusHandled = { searchFocus = null })
+                                        }
+                                    }
+                                    is TranscriptRow.Message -> {
+                                        val turn = row.turn
+                                        val edit = onEditMessage?.takeIf { !live && row.turnKey == editableRowKey }
+                                        TurnItem(turn, Modifier.padding(top = 10.dp),
+                                            isSaved = row.turnKey in savedTurnKeys,
+                                            onSave = if (turn.isUser) {{ onToggleSavedTurn(turn) }} else null,
+                                            onEdit = edit?.let {{
+                                                editedMessage = turn.text.orEmpty()
+                                                editingMessageKey = row.turnKey
+                                                followingLatest = false
+                                            }},
+                                            editor = if (!live && turn.isUser && row.turnKey == editingMessageKey) ({
+                                                UserMessageEditor(editedMessage, { editedMessage = it },
+                                                    saving = state.regeneration?.editFromMessageId == turn.id,
+                                                    canSubmit = edit != null,
+                                                    onCancel = { editingMessageKey = null; editedMessage = "" },
+                                                    onSubmit = { edit?.invoke(turn.turnId, editedMessage) })
+                                                operationError()
+                                            }) else null)
+                                    }
+                                    is TranscriptRow.Actions -> if (live && run?.isTerminal == false) {
+                                        Spacer(Modifier.height(MessageActionsHeight))
+                                    } else {
+                                        val turn = row.turn
+                                        val copyText = remember(turn.messages) { replyCopyText(turn.safeMessages) }
+                                        MessageActions(copyText, turn.timestamp, assistant = true,
+                                            enabled = !state.busy && !state.isRunning,
+                                            retryEnabled = if (live) retryableTurnId == turn.turnId else retryableRowKey == row.turnKey,
+                                            onRetry = { onRegenerate(turn.turnId) },
+                                            onFork = if (state.canFork(turn)) {{ onFork(turn.turnId) }} else null,
+                                            isSaved = row.turnKey in savedTurnKeys,
+                                            onSave = { onToggleSavedTurn(turn) })
                                     }
                                 }
                             }
@@ -674,7 +631,7 @@ fun ChatScreen(
                 // turns must not remove a row and shift a short conversation.
                 androidx.compose.animation.AnimatedVisibility(
                     visible = initiallyPositioned && !historyPlaceholder.currentState && !historyPlaceholder.targetState &&
-                        state.loadingMore && listState.firstVisibleItemIndex == 0,
+                        state.loadingMore && atFirstRow,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                     enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
                     exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),

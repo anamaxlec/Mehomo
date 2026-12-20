@@ -10,6 +10,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BotFeaturePagesTest {
+    @Test fun onlyRevisionConflictsAndUnspecifiedLegacyConflictsPromptForReload() {
+        fun conflict(code: String?, status: Int = 409) =
+            dev.memoh.core.model.MemohError(code, status = status).isFileRevisionConflict()
+        assertTrue(conflict("workspace_file.revision_conflict", 412))
+        assertTrue(conflict(null))
+        assertTrue(conflict("http.conflict"))
+        assertFalse(conflict("workspace_file.already_exists"))
+        assertFalse(conflict("workspace_target.offline"))
+        assertFalse(conflict(null, 403))
+    }
+
     @Test
     fun `returning to memory keeps results and search without another initial load`() {
         val pages = BotFeaturePages()

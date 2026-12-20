@@ -209,6 +209,81 @@ class ChatContinuityTest {
         }
     }
 
+    @Test fun openingTheSameContextDoesNotRestartAnInFlightStatusRead() {
+        ContinuityFixture(json).use { server ->
+            server.clearHistory()
+            server.modelsBody = """[{"id":"first-model","type":"chat"}]"""
+            val gate = CountDownLatch(1)
+            server.infoBlock = gate
+            val (vm, _, _) = chat(server)
+            try {
+                compose.runOnIdle { vm.open("b", "s", Session("s", botId = "b", preferredChatModelId = "first-model")) }
+                compose.waitUntil(8_000) { server.infoReads.get() > 0 && !vm.state.value.modelCatalogLoading }
+                compose.runOnIdle { vm.viewModelScope.launch { vm.observeSession() } }
+                gate.countDown()
+                compose.waitUntil(8_000) { vm.state.value.sessionInfo != null && !vm.state.value.sessionInfoLoading }
+                assertEquals(1, server.infoReads.get())
+                compose.runOnIdle { vm.refreshSessionInfo() }
+                compose.waitUntil(8_000) { server.infoReads.get() == 2 && !vm.state.value.sessionInfoLoading }
+            } finally {
+                gate.countDown()
+                compose.runOnIdle { vm.viewModelScope.cancel() }
+            }
+        }
+    }
+
+    @Test fun specFollowUpAppendsToTheCurrentDraftAndCannotEditAnotherSession() {
+        ContinuityFixture(json).use { server ->
+            val (vm, _, _) = chat(server)
+            try {
+                compose.runOnIdle { vm.open("b", "s") }
+                compose.waitUntil(8_000) { vm.state.value.canEditDraft }
+                compose.runOnIdle {
+                    vm.setDraft("保留原稿")
+                    vm.stagePrompt("b", "previous", "旧会话")
+                    vm.stagePrompt("other", "s", "另一个 Bot")
+                    assertEquals("保留原稿", vm.state.value.draft)
+                    vm.stagePrompt("b", "s", "继续估价")
+                    assertEquals("保留原稿\n继续估价", vm.state.value.draft)
+                    assertTrue(vm.state.value.pending.isEmpty())
+                }
+            } finally {
+                compose.runOnIdle { vm.viewModelScope.cancel() }
+            }
+        }
+    }
+
+    @Test fun aDroppedStreamWithQueuedDeltasRequestsOneFreshSnapshot() {
+        ContinuityFixture(json).use { server ->
+            val (vm, _, _) = chat(server)
+            val gate = CountDownLatch(1)
+            try {
+                compose.runOnIdle { vm.open("b", "s") }
+                compose.waitUntil(8_000) { vm.state.value.runtime.seq > 0 && !vm.state.value.awaitingSnapshot }
+                val initial = vm.state.value.runtime
+                val subscriptions = server.subscriptionReads.get()
+                server.snapshotBlock = gate
+                server.dropWithQueuedDeltas()
+                compose.waitUntil(8_000) { vm.state.value.errorProblem?.requestId == "burst-end" }
+                assertTrue(vm.state.value.awaitingSnapshot)
+                assertEquals(initial.seq, vm.state.value.runtime.seq)
+                assertEquals(initial.run, vm.state.value.runtime.run)
+                assertFalse(vm.state.value.canSend)
+                gate.countDown()
+                compose.waitUntil(8_000) {
+                    !vm.state.value.awaitingSnapshot && !vm.state.value.runtime.needsSnapshot &&
+                        vm.state.value.runtime.seq > initial.seq
+                }
+                // Give queued writes time to reach the local socket after releasing its read loop.
+                Thread.sleep(600)
+                assertEquals(1, server.subscriptionReads.get() - subscriptions)
+            } finally {
+                gate.countDown()
+                compose.runOnIdle { vm.viewModelScope.cancel() }
+            }
+        }
+    }
+
     @Test fun warmResumeKeepsRetryReadyButAnActualReconnectWaitsForItsSnapshot() {
         ContinuityFixture(json).use { server ->
             val reply = UITurn("turn", id = "persisted-reply", role = "assistant",
@@ -951,6 +1026,18 @@ internal class ContinuityFixture(private val json: Json) : AutoCloseable {
     fun finishRun(messages: List<UIMessage> = run.safeMessages, status: String = RunStatus.COMPLETED) {
         run = run.copy(status = status, messages = messages)
         subscribers.forEach { (client, id) -> if (!client.isClosed) snapshot(client, id) }
+    }
+
+    fun dropWithQueuedDeltas() {
+        val (client, id) = subscribers.first { !it.first.isClosed }
+        sendEvent(client, UIStreamEvent(type = UIStreamEvent.RUNTIME_DROPPED, sessionId = id))
+        repeat(128) {
+            sendEvent(client, UIStreamEvent(type = UIStreamEvent.RUNTIME_DELTA, sessionId = id,
+                epoch = epoch, seq = sequence.incrementAndGet(),
+                delta = RuntimeDelta(messageAppends = listOf(RuntimeMessageAppend(0, "text", "stale")))))
+        }
+        sendEvent(client, UIStreamEvent(type = UIStreamEvent.ERROR, sessionId = id,
+            code = "internal", requestId = "burst-end"))
     }
 
     fun disconnectRuntime() {

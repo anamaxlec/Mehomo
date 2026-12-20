@@ -18,13 +18,13 @@ val benchmarkRelease = providers.gradleProperty("mehomoBenchmark").map(String::t
 android {
   if (benchmarkRelease) testBuildType = "release"
   namespace = "dev.memoh.android"
-  compileSdk = 37
+  compileSdk { version = release(37) { minorApiLevel = 1 } }
   defaultConfig {
     applicationId = "dev.memoh.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 50
-    versionName = "0.1.24"
+    versionCode = 51
+    versionName = "0.1.25"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     vectorDrawables { useSupportLibrary = true }
   }

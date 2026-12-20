@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MemohErrorTest {
+    @Test fun v103FailuresKeepTheirSpecificReasonsAndSafeFallbacks() {
+        assertTrue(MemohError("auth.account_inactive", status = 403).text().contains("停用"))
+        assertTrue(MemohError("auth.invalid_credentials", status = 401).text().contains("密码"))
+        assertTrue(MemohError("session.fork_runtime_unsupported", status = 409).text().contains("分叉"))
+        assertTrue(MemohError("workspace_target.offline", status = 409).text().contains("离线"))
+        assertTrue(MemohError("workspace_file.already_exists", status = 409).text().contains("同名"))
+        assertEquals(errorMessage("http.service_unavailable"), MemohError.parse("{}", 503).text())
+        assertEquals(errorMessage("http.bad_gateway"), MemohError.parse("{}", 502).text())
+        assertFalse(errorMessage("external_runtime.reported", mapOf("message" to "private")).contains("private"))
+    }
+
     @Test fun paymentRequiredIsNotReportedAsAnInvalidRequest() {
         assertTrue(MemohError.parse("{}", 402).text().contains("余额或配额"))
         assertEquals("模型服务账户的余额或配额已用尽。", MemohError.parse("""{"code":"agent.provider_quota_exhausted","status":402}""").text())

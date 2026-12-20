@@ -22,7 +22,7 @@ The interface uses native **Jetpack Compose Material 3 Expressive** components w
 - **Your layout:** choose and reorder floating navigation destinations; light/dark appearance and selectable color accents.
 - **Adaptive artwork:** a purple twin-tail avatar, round adaptive launcher resources and a separate monochrome layer for themed icons.
 
-The app uses `androidx.compose.material3:material3:1.5.0-alpha29` and follows the development of Material 3 Expressive APIs.
+The app uses `androidx.compose.material3:material3:1.5.0` and follows the development of Material 3 Expressive APIs.
 
 ## What you can do
 
@@ -52,6 +52,8 @@ Markdown supports headings, paragraphs, emphasis, lists, blockquotes, rules, lin
 
 Math, Mermaid and static SVG rendering use bundled assets. PDF pages render natively; supported documents can also be saved or opened in another app.
 
+Assistant replies can display interactive forms, charts and comparison tables from `spec` blocks. Follow-up buttons append text to your current draft for review before sending. You can switch back to the source at any time.
+
 | Management | Native controls |
 |---|---|
 | Bot and Agents | Bot profile, model/media/service defaults, tool approvals, channel behavior, Agent credentials and dependencies |
@@ -80,7 +82,7 @@ Available models, reasoning levels, targets and controls follow the server's cap
 | Workspace | Local bundled xterm.js for PTY, noVNC for Cloud desktop and WebRTC for self-hosted desktop |
 | External channels | Native channel configuration, routing, access rules and account-identity linking; server-supplied origins such as Telegram |
 
-Android adaptation includes Android 8.0+ support (`minSdk 26`, `targetSdk 36`, `compileSdk 37`), native M3E controls, collapsing large titles, IME/system-bar handling, scrollable forms, responsive statistics, constrained reading width, selected font-scale checks, system/light/dark appearance, selectable accents, and 1–4 configurable floating destinations. The default icon uses a lavender background and deep-purple silhouette; night resources retain purple contrast. Android 13+ themed icons use a separate monochrome layer, with actual colors and refresh behavior controlled by a supported launcher.
+Android adaptation includes Android 8.0+ support (`minSdk 26`, `targetSdk 36`, `compileSdk 37.1`), native M3E controls, collapsing large titles, IME/system-bar handling, scrollable forms, responsive statistics, constrained reading width, selected font-scale checks, system/light/dark appearance, selectable accents, and 1–4 configurable floating destinations. The default icon uses a lavender background and deep-purple silhouette; night resources retain purple contrast. Android 13+ themed icons use a separate monochrome layer, with actual colors and refresh behavior controlled by a supported launcher.
 
 ## Getting started
 
@@ -97,7 +99,7 @@ Complete connector authorization through the provider. Computers connects author
 
 ## Build
 
-Android **8.0+** (`minSdk 26`). Development requires **JDK 17+** and Android SDK **platform 37**; `targetSdk` is 36. Use the included Gradle wrapper.
+Android **8.0+** (`minSdk 26`). Development requires **JDK 17+** and Android SDK **platform 37.1**; `targetSdk` is 36. Use the included Gradle wrapper.
 
 ```bash
 ./gradlew :app:assembleDebug

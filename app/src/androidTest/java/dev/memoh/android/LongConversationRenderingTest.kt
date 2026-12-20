@@ -61,6 +61,14 @@ class LongConversationRenderingTest {
 
     private fun show(turns: List<UITurn>) = show { turns }
 
+    // Large documents parse on Dispatchers.Default. Compose can be idle while
+    // only the progress indicator exists. Wait for parsing, never scroll the list.
+    private fun waitForParsedParagraph(text: String) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun show(turns: () -> List<UITurn>) {
         compose.setContent {
             val density = LocalDensity.current
@@ -81,6 +89,7 @@ class LongConversationRenderingTest {
         show((0 until 400).map { UITurn(turnId = "older-$it", role = "user", text = "Earlier message $it") } +
             UITurn(turnId = "long-answer", role = "assistant", messages = listOf(UIMessage(0, "text",
                 content = "```kotlin\n$code\n```\n\nLong answer complete"))))
+        waitForParsedParagraph("Long answer complete")
         compose.onNodeWithText("Long answer complete").assertIsDisplayed()
         compose.onNodeWithContentDescription("正在加载会话").assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
@@ -91,6 +100,7 @@ class LongConversationRenderingTest {
         val text = (0 until 4_000).joinToString("\n\n") { "Long paragraph $it with a readable line of conversation history." }
         show(listOf(UITurn(turnId = "long-paragraphs", role = "assistant", messages = listOf(
             UIMessage(0, "text", content = "$text\n\nLong paragraphs complete")))))
+        waitForParsedParagraph("Long paragraphs complete")
         compose.onNodeWithText("Long paragraphs complete").assertIsDisplayed()
         compose.onNodeWithContentDescription("正在加载会话").assertDoesNotExist()
     }

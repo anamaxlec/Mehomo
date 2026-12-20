@@ -110,6 +110,9 @@ private fun RichWebView(format: RichFormat, source: String, expressions: Map<Str
             }
         }
     }, update = { view ->
+        // The bridge belongs to the loaded document. Height/ready updates only
+        // resize the view and must leave its ResizeObserver callback intact.
+        if (view.tag == html) return@AndroidView
         view.removeJavascriptInterface("MemohRender")
         view.addJavascriptInterface(RenderBridge({ measured -> view.post { height = measured.coerceIn(24, 1600); ready = true } }, { view.post { failed = true; ready = true } }, { url ->
             view.post {
@@ -118,7 +121,8 @@ private fun RichWebView(format: RichFormat, source: String, expressions: Map<Str
                 }
             }
         }), "MemohRender")
-        if (view.tag != html) { view.tag = html; view.loadDataWithBaseURL("$ASSET_ORIGIN/assets/rich/", html, "text/html", "UTF-8", null) }
+        view.tag = html
+        view.loadDataWithBaseURL("$ASSET_ORIGIN/assets/rich/", html, "text/html", "UTF-8", null)
     }, onRelease = { view -> view.removeJavascriptInterface("MemohRender"); view.stopLoading(); view.destroy() })
 }
 

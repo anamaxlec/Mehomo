@@ -20,7 +20,7 @@ Mehomo 将会话、Agent 与云端工作空间整合进同一个 Android 应用�
 - **用户自定义：** 浮动导航可调整显示项目和顺序，支持浅色、深色和可选择的强调色。
 - **自适应图标：** 紫色双马尾头像、圆形自适应图标，以及跟随壁纸配色的独立单色图层。
 
-当前基于 `androidx.compose.material3:material3:1.5.0-alpha29` 开发，并会随 Material 3 Expressive API 演进继续适配。
+当前基于 `androidx.compose.material3:material3:1.5.0` 开发，并会随 Material 3 Expressive API 演进继续适配。
 
 ## 它具体能做什么
 
@@ -48,6 +48,8 @@ Mehomo 面向已经在 Memoh 上使用 Bot 的用户：你可以在手机上发�
 支持标题、段落、粗体、斜体、列表、引用、分隔线、删除线、可点击链接、任务列表、表格，以及带语法着色和复制操作的代码块。宽代码块可以横向滚动，表格支持单元格换行；较长会话使用分页历史和稳定消息身份，处理历史与实时回复的交接。消息、模型目录和部分功能页的初次加载使用骨架屏。
 
 支持数学公式、Mermaid 和静态 SVG，渲染资源随安装包提供。PDF 使用原生分页预览；Markdown、文本及部分 Office 文档可在应用内阅读，也可保存或交给系统应用打开。
+
+助手回复里的 `spec` 代码块可以显示交互表单、图表和对比表格。点击追问会把内容追加到当前草稿，确认后再发送。也可以切回源码查看原文。
 
 ### Bot 管理与云端工作空间
 
@@ -95,7 +97,7 @@ Mehomo 直接连接并管理当前账号可访问的 Bot 与云端工作空间�
 - **版本与更新：** “我的”显示当前安装版本，并提供 GitHub 最新正式发行版检查；默认每天在打开应用时自动检查，发现新版本展示更新日志和正式 APK 下载入口，可关闭自动检查或随时手动检查。
 - **登录动效：** 首页进入 Cloud 或自托管登录时采用统一的侧滑与短渐隐，返回时按相反方向过渡。
 
-- **Android 8.0+：** `minSdk 26`，`targetSdk 36`，构建使用 `compileSdk 37`。
+- **Android 8.0+：** `minSdk 26`，`targetSdk 36`，构建使用 `compileSdk 37.1`。
 - **原生 M3E：** Compose 会话与管理页面、`MaterialExpressiveTheme`、expressive motion、分组卡片、按钮组、tonal 操作、大标题滚动收起和原生弹窗。
 - **输入法与系统栏：** 会话、终端输入及管理表单处理 IME insets；长表单可以滚动，会话控制面板直接完整展开，减少键盘遮挡。
 - **字体和布局：** 文本换行、响应式统计容器、受限宽度的消息阅读列，并适配字体放大场景。
@@ -124,7 +126,7 @@ Mehomo 直接连接并管理当前账号可访问的 Bot 与云端工作空间�
 
 ## 构建
 
-支持 **Android 8.0+**（`minSdk 26`）。开发需要 **JDK 17+**、Android SDK **platform 37**；`targetSdk` 为 36。使用仓库自带的 Gradle wrapper。
+支持 **Android 8.0+**（`minSdk 26`）。开发需要 **JDK 17+**、Android SDK **platform 37.1**；`targetSdk` 为 36。使用仓库自带的 Gradle wrapper。
 
 ```bash
 ./gradlew :app:assembleDebug

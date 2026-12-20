@@ -110,18 +110,22 @@ object RuntimeReducer {
     }
 
     private fun mergeMessages(current: List<UIMessage>, delta: RuntimeDelta): List<UIMessage> {
-        var messages = if (delta.resetMessages) emptyList() else current
+        val original = if (delta.resetMessages) emptyList() else current
+        if (delta.messageAppends.isNullOrEmpty() && delta.progressAppends.isNullOrEmpty() &&
+            delta.messageUpserts.isNullOrEmpty()) {
+            return if (original.isOrdered()) original else original.sortedBy { it.id }
+        }
+        // Keep the previous snapshot immutable and copy the list just once per batch.
+        val messages = original.toMutableList()
 
         // Streaming text: extend the existing block of the same type, or start one.
         delta.messageAppends.orEmpty().forEach { append ->
             val index = messages.indexOfFirst { it.id == append.id }
             when {
                 index >= 0 && messages[index].type == append.type ->
-                    messages = messages.toMutableList().also { list ->
-                        list[index] = list[index].copy(content = list[index].content + append.content)
-                    }
+                    messages[index] = messages[index].copy(content = messages[index].content + append.content)
                 index < 0 ->
-                    messages = messages + UIMessage(
+                    messages += UIMessage(
                         id = append.id,
                         type = append.type,
                         content = append.content,
@@ -136,12 +140,11 @@ object RuntimeReducer {
             val index = messages.indexOfFirst { it.id == append.id && it.type == UIMessage.TYPE_TOOL }
             if (index >= 0) {
                 val currentMessage = messages[index]
-                messages = messages.toMutableList().also { list ->
-                    list[index] = currentMessage.copy(
-                        input = append.input ?: currentMessage.input,
-                        progress = currentMessage.progress.orEmpty() + listOfNotNull(append.progress),
-                    )
-                }
+                messages[index] = currentMessage.copy(
+                    input = append.input ?: currentMessage.input,
+                    progress = append.progress?.let { currentMessage.progress.orEmpty() + it }
+                        ?: currentMessage.progress.orEmpty(),
+                )
             }
         }
 
@@ -155,22 +158,21 @@ object RuntimeReducer {
                     (toolCallId.isNotEmpty() && it.type == UIMessage.TYPE_TOOL &&
                         it.toolCallId.trim() == toolCallId)
             }
-            messages = if (index >= 0) {
-                messages.toMutableList().also { list ->
-                    list[index] = upsert.copy(id = list[index].id)
-                }
-            } else {
-                messages + upsert
-            }
+            if (index >= 0) messages[index] = upsert.copy(id = messages[index].id)
+            else messages += upsert
         }
 
-        return messages.sortedBy { it.id }
+        if (!messages.isOrdered()) messages.sortBy { it.id }
+        return messages
     }
+
+    private fun List<UIMessage>.isOrdered() = (1 until size).all { this[it - 1].id <= this[it].id }
 
     private fun mergeUserTurns(
         run: RuntimeCurrentRunView,
         delta: RuntimeDelta,
     ): List<dev.memoh.core.model.UIUserTurn> {
+        if (delta.userTurnUpserts.isNullOrEmpty()) return run.userTurns.orEmpty()
         val turns = run.userTurns.orEmpty().toMutableList()
         delta.userTurnUpserts.orEmpty().forEach { turn ->
             val index = turns.indexOfFirst { it.turnId == turn.turnId }
@@ -183,8 +185,9 @@ object RuntimeReducer {
         run: RuntimeCurrentRunView,
         delta: RuntimeDelta,
     ): List<dev.memoh.core.model.RuntimeSteerTurnView> {
+        if (delta.steerTurnRemovals.isNullOrEmpty() && delta.steerTurnUpserts.isNullOrEmpty()) return run.steerTurns.orEmpty()
         val removals = delta.steerTurnRemovals.orEmpty().toSet()
-        val turns = run.steerTurns.orEmpty().filterNot { it.itemId in removals }.toMutableList()
+        val turns = run.steerTurns.orEmpty().filterNotTo(mutableListOf()) { it.itemId in removals }
         delta.steerTurnUpserts.orEmpty().forEach { turn ->
             val index = turns.indexOfFirst { it.itemId == turn.itemId }
             if (index >= 0) turns[index] = turn else turns.add(turn)

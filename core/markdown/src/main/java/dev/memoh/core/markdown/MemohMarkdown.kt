@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
@@ -124,7 +125,8 @@ import org.commonmark.parser.Parser
  * caller's authenticated media loader.
  */
 object MemohMarkdown {
-    private val inlineMath = androidx.compose.runtime.staticCompositionLocalOf<Map<String, MathExpression>> { emptyMap() }
+    private val LocalSpecRenderer = androidx.compose.runtime.compositionLocalOf<(@Composable (String) -> Unit)?> { null }
+    private val LocalInlineMath = androidx.compose.runtime.staticCompositionLocalOf<Map<String, MathExpression>> { emptyMap() }
     private val htmlRenderer = org.commonmark.renderer.html.HtmlRenderer.builder().extensions(listOf(TablesExtension.create(), StrikethroughExtension.create())).escapeHtml(true).sanitizeUrls(true).build()
 
     private val parser: Parser = Parser.builder()
@@ -233,6 +235,7 @@ object MemohMarkdown {
         singleDollarMath: Boolean = true,
         workspaceImagesAsLinks: Boolean = false,
         streaming: Boolean = false,
+        renderSpec: (@Composable (String) -> Unit)? = null,
     ) {
         val rendered = rememberRenderDocument(markdown, singleDollarMath, streaming)
         val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
@@ -245,8 +248,8 @@ object MemohMarkdown {
                 null -> Unit
             }
         }
-        androidx.compose.runtime.CompositionLocalProvider(inlineMath provides rendered?.math?.expressions.orEmpty(),
-            LocalMarkdownWorkspaceImagesAsLinks provides workspaceImagesAsLinks) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalInlineMath provides rendered?.math?.expressions.orEmpty(),
+            LocalSpecRenderer provides renderSpec, LocalMarkdownWorkspaceImagesAsLinks provides workspaceImagesAsLinks) {
         SelectionContainer {
             Column(
                 modifier = modifier.fillMaxWidth(),
@@ -254,6 +257,10 @@ object MemohMarkdown {
             ) {
                 if (rendered != null) {
                     NodeChildren(rendered.node, linkHandler)
+                } else if (markdown.length > CACHE_MAX_LENGTH) {
+                    // A huge plain-text placeholder can block the UI longer than
+                    // the background parse and is immediately laid out again.
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else if (markdown.isNotEmpty()) {
                     Text(
                         text = markdown,
@@ -282,7 +289,12 @@ object MemohMarkdown {
             is Heading -> HeadingBlock(node, onLinkClick)
             is BulletList -> ListBlock(node, ordered = false, onLinkClick)
             is OrderedList -> ListBlock(node, ordered = true, onLinkClick)
-            is FencedCodeBlock -> CodeBlock(node.literal.orEmpty(), node.info.orEmpty())
+            is FencedCodeBlock -> {
+                val render = LocalSpecRenderer.current
+                if (render != null && node.info.orEmpty().trim().equals("spec", ignoreCase = true)) {
+                    render(node.literal.orEmpty())
+                } else CodeBlock(node.literal.orEmpty(), node.info.orEmpty())
+            }
             is IndentedCodeBlock -> CodeBlock(node.literal.orEmpty(), "")
             is BlockQuote -> BlockQuoteBlock(node, onLinkClick)
             is ThematicBreak -> HorizontalDivider(
@@ -312,7 +324,7 @@ object MemohMarkdown {
 
     @Composable
     private fun ParagraphBlock(node: Paragraph, onLinkClick: ((String) -> Unit)?) {
-        val expressions = inlineMath.current
+        val expressions = LocalInlineMath.current
         val html = remember(node) { htmlRenderer.render(node) }
         if (expressions.keys.any { it in html } && generateSequence(node.firstChild) { it.next }.none { paragraphImage(it) != null }) {
             RichContent(RichFormat.Paragraph, html, expressions = expressions, onLinkClick = onLinkClick)
@@ -351,7 +363,7 @@ object MemohMarkdown {
 
     @Composable
     private fun InlineRange(node: Node, onLinkClick: ((String) -> Unit)?, start: Node?, end: Node?) {
-        val expressions = inlineMath.current
+        val expressions = LocalInlineMath.current
         val html = remember(node, start, end) { generateSequence(start) { it.next }.takeWhile { it != end }.joinToString("") { htmlRenderer.render(it) } }
         if (expressions.keys.any { it in html }) {
             RichContent(RichFormat.Paragraph, "<p>$html</p>", expressions = expressions, onLinkClick = onLinkClick)
@@ -367,7 +379,7 @@ object MemohMarkdown {
 
     @Composable
     private fun HeadingBlock(node: Heading, onLinkClick: ((String) -> Unit)?) {
-        val expressions = inlineMath.current
+        val expressions = LocalInlineMath.current
         val html = remember(node) { htmlRenderer.render(node) }
         if (expressions.keys.any { it in html }) {
             RichContent(RichFormat.Paragraph, html, expressions = expressions, onLinkClick = onLinkClick)
@@ -477,18 +489,24 @@ object MemohMarkdown {
         val scope = rememberCoroutineScope()
         var copied by remember(code) { mutableStateOf(false) }
         val colors = MaterialTheme.colorScheme
-        val displayCode = code.trimEnd('\n')
-        val tokens = remember(displayCode, language) { codeTokens(displayCode, language) }
-        val highlighted = remember(displayCode, tokens, colors) {
-            AnnotatedString.Builder(displayCode).apply {
-                tokens.forEach { token -> addStyle(SpanStyle(color = when (token.kind) {
+        val displayCode = remember(code) { code.trimEnd('\n') }
+        val styles = remember(colors) {
+            CodeTokenKind.entries.associateWith { kind ->
+                SpanStyle(color = when (kind) {
                     CodeTokenKind.Keyword -> colors.error
                     CodeTokenKind.Function, CodeTokenKind.Property -> colors.primary
                     CodeTokenKind.String -> colors.tertiary
                     CodeTokenKind.Number -> colors.error
                     CodeTokenKind.Comment -> colors.onSurfaceVariant
-                }, fontStyle = if (token.kind == CodeTokenKind.Comment) FontStyle.Italic else null), token.start, token.end) }
-            }.toAnnotatedString()
+                }, fontStyle = if (kind == CodeTokenKind.Comment) FontStyle.Italic else null)
+            }
+        }
+        val highlighted = remember(displayCode, language, styles) {
+            codeSections(displayCode, language).map { section ->
+                AnnotatedString.Builder(section.text).apply {
+                    section.tokens.forEach { token -> addStyle(styles.getValue(token.kind), token.start, token.end) }
+                }.toAnnotatedString()
+            }
         }
         val scroll = rememberScrollState()
         LaunchedEffect(copied) { if (copied) { delay(1800); copied = false } }
@@ -519,18 +537,16 @@ object MemohMarkdown {
                                 tint = if (copied) colors.primary else colors.onSurfaceVariant)
                         }
                     }
-                    Text(
-                        text = highlighted,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 22.sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        softWrap = false,
-                        modifier = Modifier
-                            .horizontalScroll(scroll)
-                            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = 2.dp),
-                    )
+                    val style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, lineHeight = 22.sp)
+                    val content = Modifier.horizontalScroll(scroll)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = 2.dp)
+                    if (highlighted.size == 1) {
+                        Text(highlighted.first(), content, color = colors.onSurface, style = style, softWrap = false)
+                    } else {
+                        Column(content) {
+                            highlighted.forEach { Text(it, color = colors.onSurface, style = style, softWrap = false) }
+                        }
+                    }
                     ScrollHint(scroll)
                 }
             }
@@ -543,7 +559,7 @@ object MemohMarkdown {
      */
     @Composable
     private fun TableBlock(table: TableBlock, onLinkClick: ((String) -> Unit)?) {
-        val expressions = inlineMath.current
+        val expressions = LocalInlineMath.current
         val html = remember(table) { htmlRenderer.render(table) }
         if (expressions.keys.any { it in html }) {
             RichContent(RichFormat.Paragraph, html, expressions = expressions, onLinkClick = onLinkClick)

@@ -11,6 +11,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatHistoryTest {
+    @Test fun persistedAndProvisionalBookmarksResolveToTheSameVisibleKeysAsNavigation() {
+        val rows = listOf(user, assistant, assistant.copy(id = "second"), assistant.copy(id = "third"))
+        val saved = listOf(
+            dev.memoh.core.data.SavedChatItem("b", "s", user.listKey, ""),
+            dev.memoh.core.data.SavedChatItem("b", "s", assistant.listKey, ""),
+            dev.memoh.core.data.SavedChatItem("b", "s", "assistant:turn", "", provisionalTurnId = "turn"))
+        for (visible in listOf(rows, rows + assistant.copy(id = null), rows.take(1))) {
+            val keys = savedRowKeys(saved, visible)
+            assertEquals(saved.mapNotNull { dev.memoh.core.data.resolveSavedChatTurn(it, visible) }.toSet(),
+                visible.filter { it.listKey in keys }.toSet())
+        }
+    }
+
+    @Test fun logicalOverlapRequiresMatchingRolesAndAtLeastOneProvisionalId() {
+        val rows = listOf(user, assistant, assistant.copy(id = "later"))
+        assertEquals(rows, mergeLatestHistory(rows, listOf(rows.last())))
+        assertEquals(listOf(user, assistant.copy(id = null)), mergeLatestHistory(rows, listOf(assistant.copy(id = null))))
+        assertEquals(rows, mergeLatestHistory(listOf(user, assistant.copy(id = null)), rows.drop(1)))
+    }
+
+    @Test fun offlineSummaryMatchesFullSearchIncludingAttachmentsAndEmptyQueries() {
+        val attachment = dev.memoh.core.model.UIAttachment(name = "notes", path = "/data/report")
+        val rows = listOf(user.copy(text = "Report", attachments = listOf(attachment)),
+            assistant.copy(messages = listOf(UIMessage(0, "text", "REPORT"),
+                UIMessage(1, "attachments", attachments = listOf(attachment)))))
+        for (q in listOf("", "  ", "report", "notes /data", "  Report ", "missing")) {
+            val hits = dev.memoh.core.model.searchTurns(rows, q)
+            val summary = dev.memoh.core.model.summarizeTurns(rows, q)
+            assertEquals(hits.size, summary?.count ?: 0)
+            assertEquals(hits.lastOrNull(), summary?.last)
+        }
+        assertEquals(3, dev.memoh.core.model.summarizeTurns(rows, "report")?.count)
+    }
+
     @Test fun `a text delta preserves the settled history reference`() {
         val history = listOf(user, assistant)
         val state = ChatUiState(history = history, runtime = run(RunStatus.RUNNING, emptyList()))

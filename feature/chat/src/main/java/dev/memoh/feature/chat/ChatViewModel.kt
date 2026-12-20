@@ -258,7 +258,7 @@ data class ChatUiState(
      * stranded.
      */
     val canSend: Boolean
-        get() = !busy && !attachmentLoading && !draftRestoring && !sessionLoading && regeneration == null && !awaitingSnapshot && socketStatus == SocketStatus.Connected &&
+        get() = !busy && !attachmentLoading && !draftRestoring && !sessionLoading && regeneration == null && !awaitingSnapshot && !runtime.needsSnapshot && socketStatus == SocketStatus.Connected &&
             !(session?.isLocal == false)
 
     /**
@@ -351,7 +351,12 @@ class ChatViewModel @Inject constructor(
 
     @Volatile private var socket: ChatSocket? = null
     private var historyJob: kotlinx.coroutines.Job? = null
-    private var sessionInfoJob: kotlinx.coroutines.Job? = null
+    private data class ContextRequest(
+        val generation: Long, val botId: String, val sessionId: String, val modelId: String?,
+        val agentId: String?, val runId: String?, val running: Boolean,
+    )
+    private var sessionInfoRequest: ContextRequest? = null
+    private var sessionInfoJob: Job? = null
     private var contextLifecycleJob: Job? = null
     private var openJob: Job? = null
     private var capabilitiesJob: Job? = null
@@ -368,9 +373,6 @@ class ChatViewModel @Inject constructor(
     private var submittedDraft: PendingTurn? = null
     private var stoppedSend: StoppedSend? = null
     private var boundGeneration = -1L
-
-    /** Debounce for coalescing streaming appends into fewer recompositions. */
-    private var flushJob: kotlinx.coroutines.Job? = null
 
     /** Restore local content before navigation; network refresh never holds up the destination. */
     suspend fun prepareOpen(botId: String, sessionId: String) {
@@ -506,7 +508,7 @@ class ChatViewModel @Inject constructor(
             loadCapabilities(botId, resolved)
             refreshSkillCatalog()
             refreshControls()
-            refreshSessionInfo()
+            requestSessionInfo()
             val current = state.value
             if (account != null && !current.historyLoading && current.historyError == null) {
                 try { historyStore.save(account.accountId, account.teamId.orEmpty(), botId, resolved, current.history) }
@@ -550,9 +552,8 @@ class ChatViewModel @Inject constructor(
                     }
                 }
             },
-            onResubscribeNeeded = {
-                if (socket === connection && generation == repository.generation) resubscribe()
-            },
+            // The reducer below handles the dropped frame with its session id.
+            onResubscribeNeeded = {},
         )
         socket = connection
         connection.connect(session.id)
@@ -580,6 +581,7 @@ class ChatViewModel @Inject constructor(
             UIStreamEvent.RUNTIME_SNAPSHOT -> {
                 val snapshot = event.snapshot ?: return
                 val sessionId = event.sessionId ?: return
+                if (sessionId != state.value.session?.id) return
                 val epoch = event.epoch ?: return
                 val seq = event.seq ?: return
                 val previousEpoch = _state.value.runtime.epoch
@@ -593,7 +595,10 @@ class ChatViewModel @Inject constructor(
                         eventSeq = seq,
                         snapshot = snapshot,
                     )
-                    current.withRuntime(next, awaitingSnapshot = next.needsSnapshot)
+                    // An older snapshot is ignored by the reducer. It must not
+                    // release the send gate while a reconnect is awaiting a fresh one.
+                    if (next === current.runtime) current
+                    else current.withRuntime(next, awaitingSnapshot = next.needsSnapshot)
                 }
                 val current = _state.value
                 if (current.runtime.needsSnapshot) resubscribe()
@@ -603,17 +608,18 @@ class ChatViewModel @Inject constructor(
                     // Reconcile with REST before replacing the visible transcript.
                     historyInvalidated = true
                     loadHistory(current.botId, requireNotNull(current.session), replace = true)
-                    refreshSessionInfo()
+                    viewModelScope.launch { refreshSessionInfo() }
                 }
             }
 
             UIStreamEvent.RUNTIME_DELTA -> {
                 val delta = event.delta ?: return
                 val sessionId = event.sessionId ?: return
+                if (sessionId != state.value.session?.id || state.value.runtime.needsSnapshot) return
                 val epoch = event.epoch ?: return
                 val seq = event.seq ?: return
                 _state.update { current ->
-                    if (sessionId != current.session?.id) return@update current
+                    if (sessionId != current.session?.id || current.runtime.needsSnapshot) return@update current
                     val next = RuntimeReducer.delta(
                         state = current.runtime,
                         sessionId = sessionId,
@@ -621,14 +627,17 @@ class ChatViewModel @Inject constructor(
                         seq = seq,
                         delta = delta,
                     )
-                    current.withRuntime(next)
+                    if (next.needsSnapshot) current.copy(runtime = next, awaitingSnapshot = true)
+                    else current.withRuntime(next)
                 }
                 if (_state.value.runtime.needsSnapshot) resubscribe()
             }
 
             UIStreamEvent.RUNTIME_DROPPED -> {
-                _state.update { it.copy(runtime = it.runtime.copy(needsSnapshot = true)) }
-                resubscribe()
+                val current = state.value
+                if ((event.sessionId != null && event.sessionId != current.session?.id) || current.runtime.needsSnapshot) return
+                _state.update { it.copy(runtime = it.runtime.copy(needsSnapshot = true), awaitingSnapshot = true) }
+                resubscribe(invalidateCurrent = false)
             }
 
             UIStreamEvent.RUN_ACCEPTED -> {
@@ -724,7 +733,7 @@ class ChatViewModel @Inject constructor(
             if (current.runtime.run == null || current.runtime.run?.isTerminal == true) {
                 if (submittedDraft?.invocationId == previousRun.invocationId) submittedDraft = null
                 current.session?.let { session -> viewModelScope.launch { loadHistory(current.botId, session) } }
-                refreshSessionInfo()
+                viewModelScope.launch { requestSessionInfo() }
                 if (state.value.contextInspectorOpen) loadContextLifecycle()
             }
         }
@@ -787,7 +796,7 @@ class ChatViewModel @Inject constructor(
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { _state.update { if (it.session?.id == session.id) it.copy(error = "模型列表加载失败，连接恢复后会重试。") else it } }
                 finally { _state.update { if (it.session?.id == session.id) it.copy(modelCatalogLoading = false) else it } }
-                refreshSessionInfo()
+                requestSessionInfo()
             }
             if (!session.isAcpRuntime && DirectAgentRuntime.fromId(session.runtimeType) == null) launch {
                 val providers = try { api.providers() }
@@ -1058,7 +1067,7 @@ class ChatViewModel @Inject constructor(
             val commandsOpen = slashMenuQuery(observed.draft) != null
             refreshQueue()
             if (commandsOpen && !observed.nativeSkillsEnabled) refreshControls()
-            refreshSessionInfo()
+            requestSessionInfo()
             sessionInfoJob?.join()
             // Task/model changes refresh context promptly without re-subscribing the transport.
             withTimeoutOrNull(if (observed.isRunning || commandsOpen) 5_000L else 30_000L) {
@@ -1068,15 +1077,25 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun refreshSessionInfo() {
-        sessionInfoJob?.cancel()
+    fun refreshSessionInfo() = requestSessionInfo(force = true)
+
+    // Binding, the model catalogue and foreground observation can all start the
+    // same HTTP request. Only share work that is still running for this exact view.
+    private fun requestSessionInfo(force: Boolean = false) {
         val current = state.value
         val session = current.session ?: return
         val generation = repository.generation
+        if (boundGeneration != generation) return
+        val request = ContextRequest(generation, current.botId, session.id, current.selectedModelId,
+            current.selectedAgentId, current.runtime.run?.runId, current.isRunning)
+        if (!force && sessionInfoJob?.isActive == true && sessionInfoRequest == request) return
+        sessionInfoJob?.cancel()
+        sessionInfoRequest = request
         sessionInfoJob = viewModelScope.launch {
             _state.update { it.copy(sessionInfoLoading = true, sessionInfoError = null) }
             try {
                 val info = (repository.api() ?: error("请先登录")).sessionInfo(current.botId, session.id, current.selectedModelId)
+                currentCoroutineContext().ensureActive()
                 _state.update {
                     if (repository.generation != generation || it.botId != current.botId || it.session?.id != session.id) it
                     else it.copy(sessionInfo = info, sessionInfoLoading = false)
@@ -1512,6 +1531,14 @@ class ChatViewModel @Inject constructor(
         attach(context, uris)
     }
 
+    /** Buttons in the previous route can remain visible during a navigation animation. */
+    fun stagePrompt(botId: String, sessionId: String, prompt: String) {
+        val current = state.value
+        if (boundGeneration != repository.generation || current.botId != botId ||
+            current.session?.id != sessionId || !current.canEditDraft) return
+        setDraft(mergeDraftText(current.draft, prompt))
+    }
+
     fun setDraft(text: String) {
         val menuWasOpen = slashMenuQuery(state.value.draft) != null
         draftRevision++
@@ -1544,7 +1571,6 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        flushJob?.cancel()
         socket?.close()
         socket = null
     }

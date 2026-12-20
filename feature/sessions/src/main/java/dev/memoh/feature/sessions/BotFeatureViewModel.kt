@@ -23,6 +23,9 @@ enum class BotFeature(val title: String) {
     Memory("记忆"), Schedules("日程"), Usage("用量与状态"), Apps("应用"), Skills("技能"), Mcp("MCP"), Files("文件")
 }
 
+internal fun MemohError.isFileRevisionConflict(): Boolean =
+    code == "workspace_file.revision_conflict" || status == 409 && (code == null || code == "http.conflict")
+
 data class McpAuthorization(val id: String, val name: String, val status: JsonObject = JsonObject(emptyMap()), val discovered: Boolean = false,
     val needsClientId: Boolean = false, val url: String? = null, val oauthState: String? = null)
 
@@ -324,13 +327,17 @@ class BotFeatureViewModel @Inject constructor(private val repository: SessionRep
         val document = current.fileDocument ?: return
         val generation = repository.generation
         action("文件已保存", refresh = false) { api, bot ->
-            if (!current.fileNew) require(document.revision.isNotBlank()) { "服务端没有返回文件版本，请重新打开文件后再保存" }
+            if (!current.fileNew && document.revision.isBlank()) {
+                throw UserFacingException("服务端没有返回文件版本，请先复制草稿，再重新打开文件。")
+            }
             try {
                 val result = api.writeFile(bot, file.path, current.fileDraft, document.revision.takeIf(String::isNotBlank))
                 _state.update { if (generation == repository.generation && it.botId == bot && it.selectedFile?.path == file.path)
                     it.copy(fileDocument = document.copy(content = current.fileDraft, revision = result.revision), fileNew = false) else it }
             } catch (e: ApiException) {
-                if (e.status == 409) error("文件已在云端更改，草稿已保留。请先复制草稿，再重新打开文件合并修改。")
+                if (e.problem.isFileRevisionConflict()) {
+                    throw UserFacingException("云端文件已更改或删除，草稿已保留。请先复制草稿，再重新打开文件合并修改。")
+                }
                 throw e
             }
         }

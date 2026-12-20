@@ -6,7 +6,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.memoh.core.data.*
 import dev.memoh.core.model.ConversationMatch
 import dev.memoh.core.model.UITurn
-import dev.memoh.core.model.searchTurns
+import dev.memoh.core.model.ConversationSummary
+import dev.memoh.core.model.summarizeTurns
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,42 +30,80 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-data class OfflineHistoryMatch(val count: Int, val last: ConversationMatch)
 data class OfflineHistoryState(val query: String = "", val chats: List<CachedChat> = emptyList(), val options: HistoryCacheOptions = HistoryCacheOptions(),
-    val matches: Map<Pair<String, String>, OfflineHistoryMatch> = emptyMap(), val searching: Boolean = false, val error: String? = null)
+    val matches: Map<Pair<String, String>, ConversationSummary> = emptyMap(), val searching: Boolean = false, val error: String? = null)
 @HiltViewModel
 class OfflineHistoryViewModel @Inject constructor(private val repository: SessionRepository, private val store: ChatHistoryStore) : ViewModel() {
     private val _state = MutableStateFlow(OfflineHistoryState())
     val state = _state.asStateFlow()
-    private var job: Job? = null
-    fun search(query: String) { _state.update { it.copy(query = query, matches = emptyMap(), searching = true) }; refresh() }
+    private var loadJob: Job? = null
+    private var searchJob: Job? = null
+    private var loadedGeneration = -1L
+    private var snapshot: List<CachedChat>? = null
+
+    fun search(query: String) {
+        _state.update { it.copy(query = query, matches = emptyMap(), searching = true) }
+        if (loadedGeneration != repository.generation) refresh()
+        else snapshot?.let { filter(it, loadedGeneration) }
+    }
+
+    fun release() {
+        loadJob?.cancel()
+        searchJob?.cancel()
+        loadedGeneration = -1L
+        snapshot = null
+        _state.update { OfflineHistoryState(query = it.query) }
+    }
+
     fun refresh() {
-        job?.cancel()
+        release()
         val account = repository.state.value.account ?: return
         val generation = repository.generation
-        val query = state.value.query
-        job = viewModelScope.launch {
+        loadedGeneration = generation
+        _state.update { it.copy(searching = true) }
+        loadJob = viewModelScope.launch {
             try {
-                val chats = store.list(account.accountId, account.teamId.orEmpty(), query)
+                val chats = store.list(account.accountId, account.teamId.orEmpty())
                 val options = store.options(account.accountId, account.teamId.orEmpty())
-                val matches = withContext(Dispatchers.Default) {
-                    if (query.isBlank()) emptyMap() else chats.mapNotNull { chat ->
-                        val found = searchTurns(chat.turns, query)
-                        found.lastOrNull()?.let { (chat.botId to chat.session.id) to OfflineHistoryMatch(found.size, it) }
-                    }.toMap()
-                }
-                if (generation == repository.generation) _state.update {
-                    if (it.query == query) it.copy(chats = chats, options = options, matches = matches, searching = false, error = null) else it
-                }
+                if (generation != repository.generation) return@launch
+                snapshot = chats
+                _state.update { it.copy(options = options) }
+                filter(chats, generation)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (generation == repository.generation) _state.update { it.copy(searching = false, error = "缓存读取失败") } }
+            catch (e: Exception) {
+                loadedGeneration = -1L
+                if (generation == repository.generation) _state.update { it.copy(searching = false, error = "缓存读取失败") }
+            }
+        }
+    }
+
+    private fun filter(chats: List<CachedChat>, generation: Long) {
+        searchJob?.cancel()
+        val term = state.value.query.trim()
+        if (term.isEmpty()) {
+            _state.update { it.copy(chats = chats, matches = emptyMap(), searching = false) }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            val matches = mutableMapOf<Pair<String, String>, ConversationSummary>()
+            val results = withContext(Dispatchers.Default) {
+                chats.filter { chat ->
+                    ensureActive()
+                    val summary = summarizeTurns(chat.turns, term)
+                    if (summary != null) matches[chat.botId to chat.session.id] = summary
+                    summary != null || chat.session.title.orEmpty().contains(term, true)
+                }
+            }
+            if (generation == repository.generation) _state.update {
+                it.copy(chats = results, matches = matches, searching = false)
+            }
         }
     }
     fun configure(enabled: Boolean = state.value.options.enabled, count: Int = state.value.options.sessions) {
         val account = repository.state.value.account ?: return
         val generation = repository.generation
         viewModelScope.launch {
-            try { store.setOptions(account.accountId, account.teamId.orEmpty(), HistoryCacheOptions(enabled, count)); if (generation == repository.generation) refresh() }
+            try { store.setOptions(account.accountId, account.teamId.orEmpty(), HistoryCacheOptions(enabled, count)); if (generation == repository.generation && loadedGeneration == generation) refresh() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (generation == repository.generation) _state.update { it.copy(error = "缓存设置保存失败") } }
         }
@@ -72,7 +112,7 @@ class OfflineHistoryViewModel @Inject constructor(private val repository: Sessio
         val account = repository.state.value.account ?: return
         val generation = repository.generation
         viewModelScope.launch {
-            try { store.clear(account.accountId, account.teamId.orEmpty()); if (generation == repository.generation) refresh() }
+            try { store.clear(account.accountId, account.teamId.orEmpty()); if (generation == repository.generation && loadedGeneration == generation) refresh() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (generation == repository.generation) _state.update { it.copy(error = "缓存清理失败") } }
         }
@@ -120,7 +160,7 @@ fun OfflineHistoryScreen(state: OfflineHistoryState, vm: OfflineHistoryViewModel
                     },
                     trailingContent = { Icon(Icons.Filled.ChevronRight, null) }) { Text(chat.session.title?.takeIf(String::isNotBlank) ?: "未命名会话") }
             }
-            if (state.chats.isEmpty()) item { Text(if (state.query.isBlank()) "打开会话后会在这里保存近期历史。" else "缓存中没有匹配内容。", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium) }
+            if (!state.searching && state.chats.isEmpty() && state.error == null) item { Text(if (state.query.isBlank()) "打开会话后会在这里保存近期历史。" else "缓存中没有匹配内容。", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium) }
         }
     }
     if (confirm) MemohDialog(onDismissRequest = { confirm = false }, title = "清理离线历史", text = { Text("清理当前账号和团队的本地缓存。") },

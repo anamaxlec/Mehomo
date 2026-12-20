@@ -4,6 +4,40 @@ package dev.memoh.core.markdown
 internal enum class CodeTokenKind { Keyword, String, Comment, Number, Function, Property }
 internal data class CodeToken(val start: Int, val end: Int, val kind: CodeTokenKind)
 
+internal data class CodeSection(val text: String, val tokens: List<CodeToken>)
+
+// Android text layout gets expensive with thousands of spans in one paragraph.
+// Tokenize once so a section boundary never changes a multiline string or comment.
+internal fun codeSections(code: String, language: String): List<CodeSection> {
+    val tokens = codeTokens(code, language)
+    val sections = mutableListOf<CodeSection>()
+    var start = 0
+    var cursor = 0
+    while (true) {
+        var end = start - 1
+        for (line in 1..96) {
+            end = code.indexOf('\n', end + 1)
+            if (end < 0) {
+                end = code.length
+                break
+            }
+        }
+        if (start == 0 && end == code.length) return listOf(CodeSection(code, tokens))
+        val spans = mutableListOf<CodeToken>()
+        while (cursor < tokens.size && tokens[cursor].start < end) {
+            val token = tokens[cursor]
+            val from = maxOf(start, token.start)
+            val to = minOf(end, token.end)
+            if (from < to) spans += CodeToken(from - start, to - start, token.kind)
+            if (token.end > end) break
+            cursor++
+        }
+        sections += CodeSection(code.substring(start, end), spans)
+        if (end == code.length) return sections
+        start = end + 1
+    }
+}
+
 internal fun codeTokens(code: String, language: String): List<CodeToken> {
     val lang = language.substringBefore(' ').lowercase()
     if (lang.isBlank() || lang in setOf("text", "plaintext", "plain", "log", "output", "markdown", "md")) return emptyList()
@@ -17,6 +51,9 @@ internal fun codeTokens(code: String, language: String): List<CodeToken> {
         "sql" -> "SELECT FROM WHERE JOIN LEFT RIGHT INNER OUTER ON AS AND OR NOT NULL INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE INDEX DROP ALTER GROUP BY ORDER HAVING LIMIT OFFSET DISTINCT UNION ALL CASE WHEN THEN ELSE END WITH ASC DESC"
         else -> "abstract as async await break case catch class const continue data default defer do else enum export extends false final finally for fun func function if implements import in interface internal is let namespace new nil null object override package private protected public readonly return sealed static struct super suspend switch this throw throws trait true try type typeof val var void when while yield"
     }.split(' ').toSet()
+    val propertyLanguage = lang in setOf("yaml", "yml", "toml")
+    val tripleQuotes = lang in setOf("python", "py", "kotlin", "kt")
+    val json = lang == "json" || lang == "jsonc"
     val result = mutableListOf<CodeToken>()
     fun nextChar(start: Int): Char? {
         var cursor = start
@@ -41,7 +78,7 @@ internal fun codeTokens(code: String, language: String): List<CodeToken> {
             }
             code[i] == '\'' || code[i] == '"' || code[i] == '`' -> {
                 val quote = code[i]
-                val triple = lang in setOf("python", "py", "kotlin", "kt") && code.startsWith("$quote$quote$quote", i)
+                val triple = tripleQuotes && code.startsWith("$quote$quote$quote", i)
                 val delimiter = if (triple) "$quote$quote$quote" else "$quote"
                 i += delimiter.length
                 while (i < code.length) {
@@ -49,7 +86,7 @@ internal fun codeTokens(code: String, language: String): List<CodeToken> {
                     if (code.startsWith(delimiter, i)) { i += delimiter.length; break }
                     i++
                 }
-                if (lang in setOf("json", "jsonc") && nextChar(i) == ':') CodeTokenKind.Property else CodeTokenKind.String
+                if (json && nextChar(i) == ':') CodeTokenKind.Property else CodeTokenKind.String
             }
             code[i].isDigit() && (i == 0 || !code[i - 1].isLetterOrDigit() && code[i - 1] != '_') -> {
                 i++
@@ -64,7 +101,7 @@ internal fun codeTokens(code: String, language: String): List<CodeToken> {
                 when {
                     word in keywords || (lang == "sql" && word.uppercase() in keywords) -> CodeTokenKind.Keyword
                     after == '(' -> CodeTokenKind.Function
-                    lang in setOf("yaml", "yml", "toml") && after != null && after in ":=" -> CodeTokenKind.Property
+                    propertyLanguage && after != null && after in ":=" -> CodeTokenKind.Property
                     else -> null
                 }
             }

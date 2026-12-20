@@ -157,13 +157,12 @@ fun SessionsScreen(
 ) {
     var searching by remember { mutableStateOf(false) }
     val todayDate = java.time.LocalDate.now()
-    // Item composition must never scan and parse the entire transcript list.
-    val visibleSessions = remember(state.sessions, state.query) { state.visibleSessions }
-    val (todaySessions, earlierSessions) = remember(visibleSessions, todayDate) {
-        visibleSessions.partition { it.isFromToday(todayDate) }
-    }
+    // Date grouping depends on the list and day, not on each keystroke.
+    val (today, earlier) = remember(state.sessions, todayDate) { state.sessions.splitSessionDays(todayDate) }
+    val todaySessions = remember(today, state.query) { today.matchingTitle(state.query) }
+    val earlierSessions = remember(earlier, state.query) { earlier.matchingTitle(state.query) }
     val visibleFolders = remember(state.folders, state.query) { state.visibleFolders }
-    val searchMissed = state.query.isNotBlank() && visibleSessions.isEmpty() && visibleFolders.isEmpty()
+    val searchMissed = state.query.isNotBlank() && todaySessions.isEmpty() && earlierSessions.isEmpty() && visibleFolders.isEmpty()
     BackHandler(searching) { searching = false; onQueryChange("") }
     var actionsOpen by remember(state.bot?.id, state.tab) { mutableStateOf(false) }
     BackHandler(actionsOpen) { actionsOpen = false }

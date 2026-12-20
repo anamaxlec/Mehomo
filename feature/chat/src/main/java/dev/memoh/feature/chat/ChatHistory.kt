@@ -1,5 +1,6 @@
 package dev.memoh.feature.chat
 
+import dev.memoh.core.data.SavedChatItem
 import dev.memoh.core.markdown.MemohMarkdown
 import dev.memoh.core.model.MemohError
 import dev.memoh.core.model.RunStatus
@@ -34,13 +35,44 @@ internal fun ChatUiState.turnsForSavedItems(
     }
 }
 
+/** Persisted bookmarks already have the row key. Only live bookmarks need reconciliation. */
+internal fun savedRowKeys(items: List<SavedChatItem>, turns: List<UITurn>): Set<String> {
+    if (items.isEmpty()) return emptySet()
+    val keys = items.mapTo(HashSet(items.size * 4 / 3 + 1)) { it.turnKey }
+    if (items.none { it.provisionalTurnId != null }) return keys
+    val present = HashSet<String>()
+    val latest = HashMap<Pair<String, String>, String>()
+    for (turn in turns) {
+        val key = turn.listKey
+        if (key in keys) present.add(key)
+        latest[turn.role to turn.turnId] = key
+    }
+    for (item in items) {
+        val id = item.provisionalTurnId ?: continue
+        if (item.turnKey !in present) latest[item.turnKey.substringBefore(':') to id]?.let(keys::add)
+    }
+    return keys
+}
+
 /** Refresh the newest page without removing pages the reader has already opened. */
 internal fun mergeLatestHistory(current: List<UITurn>, latest: List<UITurn>): List<UITurn> {
     if (latest.isEmpty()) return current
-    val firstOverlap = current.indexOfFirst { old -> latest.any { fresh ->
-        old.listKey == fresh.listKey || old.role == fresh.role && old.turnId == fresh.turnId &&
-            (old.id.isNullOrBlank() || fresh.id.isNullOrBlank())
-    } }
+    if (current.isEmpty()) return latest.distinctBy { it.listKey }
+    // Multiple persisted rows can share a logical turn. Match by turn only when
+    // at least one side still lacks a database id.
+    val keys = HashSet<String>()
+    val logical = HashSet<Pair<String, String>>()
+    val provisional = HashSet<Pair<String, String>>()
+    for (turn in latest) {
+        keys.add(turn.listKey)
+        val identity = turn.role to turn.turnId
+        logical.add(identity)
+        if (turn.id.isNullOrBlank()) provisional.add(identity)
+    }
+    val firstOverlap = current.indexOfFirst { old ->
+        old.listKey in keys || if (old.id.isNullOrBlank()) (old.role to old.turnId) in logical
+            else provisional.isNotEmpty() && (old.role to old.turnId) in provisional
+    }
     val older = if (firstOverlap >= 0) current.take(firstOverlap)
         else latest.firstNotNullOfOrNull { it.turnPosition }?.let { first ->
             current.filter { (it.turnPosition ?: Int.MAX_VALUE) < first }
@@ -143,15 +175,15 @@ internal fun ChatUiState.withHistoryPage(
     val discardTurn = restore?.turnId ?: rollback?.turnId
     val existing = if (discardTurn == null) history else history.filterNot { it.turnId == discardTurn }
     val merged = when {
-        before != null -> page + existing
-        replace || offlineSyncedAt != null -> page
+        before != null -> (page + existing).distinctBy { it.listKey }
+        replace || offlineSyncedAt != null -> page.distinctBy { it.listKey }
         else -> mergeLatestHistory(existing, page)
     }
     val knownKeys = if (before == null) emptySet() else history.mapTo(HashSet()) { it.listKey }
     return HistoryUpdate(
         state = copy(
             offlineSyncedAt = null,
-            history = merged.distinctBy { it.listKey },
+            history = merged,
             discardedRunId = restore?.runId ?: rollback?.runId ?: discardedRunId,
             draft = restore?.let { mergeDraftText(it.draft.text, draft) } ?: draft,
             attachments = restore?.draft?.attachments?.plus(attachments) ?: attachments,

@@ -85,6 +85,24 @@ class SessionsUiStateTest {
         assertEquals(1, state.sessions.size)
     }
 
+    @Test fun titleSearchWithinDayGroupsKeepsOffsetDatesOrderingAndMalformedRows() {
+        val day = LocalDate.of(2026, 12, 20)
+        val sessions = listOf(
+            session("Alpha", "2026-12-19T23:45:00-11:00"),
+            session("Beta", "2026-12-20T01:15:00+14:00"),
+            session("Bad", "2026-12-20T99:00:00Z"),
+            session("Midnight", "2026-12-19T24:00:00Z"),
+            Session(id = "created", title = "Beta2", createdAt = "2026-12-20T08:00:00Z"),
+            Session(id = "empty"),
+        )
+        val (today, earlier) = sessions.splitSessionDays(day)
+        for (query in listOf("", "  ", "A", "beTA", "absent")) {
+            val expected = SessionsUiState(sessions = sessions, query = query).visibleSessions.partition { it.isFromToday(day) }
+            assertEquals(expected, today.matchingTitle(query) to earlier.matchingTitle(query))
+        }
+        assertEquals(listOf("Beta", "created"), today.matchingTitle("BETA").map { it.id })
+    }
+
     private fun session(id: String, updatedAt: String) =
         Session(id = id, title = id, type = "chat", updatedAt = updatedAt)
 }

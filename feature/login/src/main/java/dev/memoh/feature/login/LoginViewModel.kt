@@ -117,6 +117,10 @@ class LoginViewModel @Inject constructor(
             val login = runCatching { api.login(form.username.trim(), form.password) }
             login.fold(
                 onSuccess = { response ->
+                    if (response.accessToken.isBlank()) {
+                        fail("服务器未返回有效的登录会话，请重新登录")
+                        return@launch
+                    }
                     val account = StoredAccount(
                         accountId = "${endpoint.origin}:${response.userId ?: form.username.trim()}",
                         origin = endpoint.origin,
@@ -136,8 +140,9 @@ class LoginViewModel @Inject constructor(
                 },
                 onFailure = { error ->
                     fail(
-                        if (error is ApiException && error.status == 401) {
-                            "用户名或密码错误"
+                        if (error is ApiException && (error.problem.code == "http.unauthorized" ||
+                                error.status == 401 && error.problem.code == null)) {
+                            dev.memoh.core.model.errorMessage("auth.invalid_credentials")
                         } else {
                             describeFailure("登录失败", error)
                         },

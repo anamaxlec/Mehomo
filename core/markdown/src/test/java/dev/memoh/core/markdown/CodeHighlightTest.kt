@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodeHighlightTest {
+    @Test fun `long sections preserve blank lines and clip multiline tokens without reinterpreting them`() {
+        val code = "/*\n" + "return 1\n".repeat(198) + "*/\n\nval x = 42\n"
+        val sections = codeSections(code, "kotlin")
+        assertTrue(sections.size >= 3)
+        assertEquals(code, sections.joinToString("\n") { it.text })
+        for (section in sections.dropLast(1)) {
+            assertEquals(listOf(CodeToken(0, section.text.length, CodeTokenKind.Comment)), section.tokens)
+        }
+        val last = sections.last()
+        assertEquals(listOf(CodeTokenKind.Comment, CodeTokenKind.Keyword, CodeTokenKind.Number), last.tokens.map { it.kind })
+        assertEquals("42", last.tokens.last().let { last.text.substring(it.start, it.end) })
+    }
+
+    @Test fun `strings crossing a section break keep their style and original source`() {
+        val code = "val x = \"\"\"" + "a\n".repeat(200) + "end\"\"\""
+        val sections = codeSections(code, "kt")
+        assertEquals(code, sections.joinToString("\n") { it.text })
+        for (section in sections.drop(1)) {
+            assertEquals(listOf(CodeToken(0, section.text.length, CodeTokenKind.String)), section.tokens)
+        }
+        assertEquals(listOf(CodeSection("", emptyList())), codeSections("", "text"))
+    }
+
     @Test fun `Python keeps strings and comments separate from keywords and function names`() {
         val code = "def build(session_id):\n    # return is a comment\n    return {\"session\": session_id, \"value\": 42}\n"
         val tokens = codeTokens(code, "python")

@@ -22,6 +22,18 @@ import org.junit.Test
  * so every branch of [RuntimeReducer] is pinned here.
  */
 class RuntimeReducerTest {
+    @Test fun batchPreservesTheInputAndReusesUnchangedCollections() {
+        val original = run(messages = listOf(UIMessage(1, "text", "base")), userTurns = listOf(UIUserTurn("u", text = "hi")))
+        val delta = RuntimeDelta(messageAppends = listOf(RuntimeMessageAppend(1, "text", "-a"),
+            RuntimeMessageAppend(1, "text", "-b"), RuntimeMessageAppend(0, "reasoning", "first")))
+        val merged = requireNotNull(RuntimeReducer.delta(state(run = original), session, epoch, 6, delta).run)
+        assertEquals(listOf("first", "base-a-b"), merged.safeMessages.map { it.content })
+        assertEquals("base", original.safeMessages.single().content)
+        org.junit.Assert.assertSame(original.userTurns, merged.userTurns)
+        val idle = RuntimeReducer.delta(state(run = merged), session, epoch, 6, RuntimeDelta())
+        org.junit.Assert.assertSame(merged.messages, idle.run?.messages)
+    }
+
     @Test fun `direct runtime reasoning and tool boundaries survive deltas terminal snapshots and durable history`() {
         val reasoning = UIMessage(id = 0, type = "reasoning", content = "分析")
         var current = state(seq = 5, run = run(messages = listOf(reasoning)))

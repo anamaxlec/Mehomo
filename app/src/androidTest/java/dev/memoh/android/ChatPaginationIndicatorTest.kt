@@ -108,7 +108,10 @@ class ChatPaginationIndicatorTest {
         val original = compose.onNodeWithText("已有工具详情").fetchSemanticsNode().boundsInRoot
         compose.runOnIdle { state = state.copy(socketStatus = SocketStatus.Reconnecting, awaitingSnapshot = true) }
         val reconnecting = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "正在恢复连接…")
-        compose.waitUntil(4_000) { compose.onAllNodes(reconnecting).fetchSemanticsNodes().isNotEmpty() }
+        // Exercise both sides of the 1.5 s threshold on the Compose clock.
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNode(reconnecting).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithContentDescription("更多").assert(reconnecting)
         compose.onNodeWithText("正在恢复连接…").assertDoesNotExist()
         assertEquals(original, compose.onNodeWithText("已有工具详情").fetchSemanticsNode().boundsInRoot)

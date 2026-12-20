@@ -1,17 +1,13 @@
 [versions]
-# Build tooling — mirrors the verified Thyra toolchain (AGP 9 / Kotlin 2.3 / Gradle 9.1).
-androidGradlePlugin = "9.2.1"
+# AGP 9.4 supports the SDK 37.1 required by Compose 1.13.1.
+androidGradlePlugin = "9.4.1"
 kotlin = "2.3.20"
 ksp = "2.3.12"
 hilt = "2.60.1"
 
-# Compose. Material 3 Expressive's new components (LoadingIndicator, SplitButton,
-# FloatingToolbar, FloatingActionButtonMenu, ButtonGroup) only exist in the 1.5.0
-# alpha line — material3 1.4.0 stable has none of them. alpha29 pairs with
-# compose 1.13.0-alpha01, so the whole compose stack is pinned there instead of
-# through a BOM (a BOM would drag material3 back to 1.4.0).
-compose = "1.13.0-alpha01"
-material3 = "1.5.0-alpha29"
+# Keep the stable Material 3 Expressive and Compose artifacts explicit.
+compose = "1.13.1"
+material3 = "1.5.0"
 graphicsShapes = "1.0.1"
 
 # Platform

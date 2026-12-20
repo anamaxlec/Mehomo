@@ -76,11 +76,7 @@ data class SessionsUiState(
 ) {
     /** Sessions matching [query], if one is set. */
     val visibleSessions: List<Session>
-        get() = if (query.isBlank()) {
-            sessions
-        } else {
-            sessions.filter { it.title?.contains(query, ignoreCase = true) == true }
-        }
+        get() = sessions.matchingTitle(query)
 
     /** Today's sessions sort above older ones, matching the web client. */
     val today: List<Session> get() = visibleSessions.filter { it.isFromToday() }
@@ -573,6 +569,21 @@ internal fun preferredBot(bots: List<Bot>, preferredId: String?): Bot? = bots.fi
 /** Preserve live title/order changes when a subsequent page overlaps existing rows. */
 internal fun appendSessions(current: List<Session>, page: List<Session>): List<Session> =
     (current + page).distinctBy { it.id }
+
+internal fun List<Session>.matchingTitle(query: String): List<Session> =
+    if (query.isBlank()) this else filter { it.title?.contains(query, ignoreCase = true) == true }
+
+internal fun List<Session>.splitSessionDays(today: java.time.LocalDate): Pair<List<Session>, List<Session>> {
+    val prefix = today.toString()
+    return partition { session ->
+        val raw = session.updatedAt ?: session.createdAt
+        // OffsetDateTime.toLocalDate retains the date written by the server.
+        // Skip parsing older ISO dates, except for Instant's rollover and leap-second cases.
+        if (raw != null && raw.getOrNull(10) == 'T' && !raw.startsWith(prefix) &&
+            !raw.startsWith("24:", 11) && !raw.startsWith("60", 17)) false
+        else session.isFromToday(today)
+    }
+}
 
 /**
  * Whether a session was updated today, by local date.

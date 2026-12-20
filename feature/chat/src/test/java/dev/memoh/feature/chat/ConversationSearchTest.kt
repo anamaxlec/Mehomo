@@ -33,8 +33,8 @@ class ConversationSearchTest {
             )),
             UITurn("c", id = "three", role = "user", text = "另一条"),
         )
-        assertEquals(3, conversationHitIndex(turns, searchConversation(turns, "目标答案").single()))
-        assertEquals(5, conversationHitIndex(turns, searchConversation(turns, "另一条").single()))
+        assertEquals(3, historyRows(turns).hitIndex(searchConversation(turns, "目标答案").single()))
+        assertEquals(5, historyRows(turns).hitIndex(searchConversation(turns, "另一条").single()))
     }
 
     @Test fun returnsEachMatchingMessageInAnAssistantTurn() {
@@ -46,7 +46,7 @@ class ConversationSearchTest {
         val matches = searchConversation(turns, "目标")
         assertEquals(listOf(0, 2), matches.map { it.messageIndex })
         assertEquals(listOf("第一条目标", "第二条目标"), matches.map { it.snippet })
-        assertEquals(listOf(0, 2), matches.map { conversationHitIndex(turns, it) })
+        assertEquals(listOf(0, 2), matches.map { historyRows(turns).hitIndex(it) })
     }
 
     @Test fun excerptKeepsTheMatchWhenTheQueryContainsRepeatedWhitespace() {
